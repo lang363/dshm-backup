@@ -4,6 +4,7 @@ import { lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createArchive, inspectArchive, restoreArchive } from './archive.mjs';
 import { buildMetadata, ensureChildDir, extension, listArchives, newId, resolveOutputRoots, runtimeVersion, validBackupName } from './backup.mjs';
+import { inspectMigration, importMigration } from './migration.mjs';
 import { defaultPreferences } from './preferences.mjs';
 
 export const settingsApiRoute = '/dshm-backup/api';
@@ -32,6 +33,7 @@ class ApiError extends Error {
 const invalid = () => new ApiError(400, '请求内容无效。');
 const obsoletePlan = () => new ApiError(409, '盘点已过期或备份范围已变化，请重新盘点并确认。');
 const obsoletePreview = () => new ApiError(409, '预览已过期或备份包已变化，请重新检查备份包。');
+const obsoleteImportPlan = () => new ApiError(409, '导入计划无效或已过期，请重新检查备份包并准备导入。');
 const unsafePreferences = () => new ApiError(400, '无法安全读取或写入备份设置。');
 const missingArchive = () => new ApiError(404, '找不到指定备份包。');
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -52,6 +54,12 @@ function failed(res, error) {
     send(res, 409, {ok:false, message:'备份包或源文件在操作期间发生变化，请重新检查或盘点。'});
   } else if (error?.code === 'ERR_DSHM_ARCHIVE_AUTH') {
     send(res, 400, {ok:false, message:'口令不正确，或备份包已损坏。'});
+  } else if (error?.code === 'ERR_DSHM_MIGRATION_EMPTY') {
+    send(res, 400, {ok:false, message:'此备份没有可导入干净数据目录的内容，仍可使用隔离提取。'});
+  } else if (error?.code === 'ERR_DSHM_MIGRATION_FORMAT') {
+    send(res, 400, {ok:false, message:'此备份的内容不适合导入干净数据目录。'});
+  } else if (error?.code === 'ERR_DSHM_MIGRATION_CONFLICT') {
+    send(res, 409, {ok:false, message:'导入未完成：备份内容或隔离目标存在冲突。'});
   } else if (error?.code === 'ENOSPC') {
     send(res, 500, {ok:false, message:'磁盘空间不足。'});
   } else if (['EACCES','EPERM','EROFS'].includes(error?.code)) {
@@ -91,7 +99,7 @@ function normalPreferences(value) {
   return Object.fromEntries(preferenceKeys.map(key => [key, value[key]]));
 }
 
-const statIfExists = path => lstat(path).catch(error => {
+const statIfExists = (path, options) => lstat(path, options).catch(error => {
   if (error.code !== 'ENOENT') throw error;
 });
 const sameNode = (a, b) => !!a && !!b && a.ino === b.ino && a.dev === b.dev;
@@ -189,6 +197,7 @@ function passwordFor(params, creating = false) {
 const fieldsByAction = new Map([
   ['save',['preferences']], ['inventory',[]], ['create',['password','confirmPassword','planId']],
   ['inspect',['file','password']], ['restore',['file','password','preview','selection']],
+  ['prepare-import',['file','preview']], ['import',['file','preview','importPlan','password','confirm']],
 ]);
 
 function validateRequest(params) {
@@ -233,10 +242,17 @@ async function archivesAt(directory) {
 async function findArchive(directory, file) {
   if (!validBackupName(file)) throw missingArchive();
   const source = join(directory, file);
-  if (!(await statIfExists(source))?.isFile() || await realpath(source).catch(error => {
+  const stamp = await statIfExists(source, {bigint:true});
+  if (!stamp?.isFile() || await realpath(source).catch(error => {
     if (error.code !== 'ENOENT') throw error;
   }) !== source) throw missingArchive();
-  return source;
+  return {source, stamp};
+}
+
+function sameArchiveStamp(before, after) {
+  return after?.isFile() && sameNode(before, after) && before.mode === after.mode &&
+    before.nlink === after.nlink && before.size === after.size && before.mtimeNs === after.mtimeNs &&
+    before.ctimeNs === after.ctimeNs;
 }
 
 function restoreChoices(archive) {
@@ -278,7 +294,8 @@ function boundedSet(map, key, value, maxSize) {
 }
 
 export function createBackupSettingsHandler({getOrigin, getProfile, collect, flush,
-  getRoots = profile => resolveOutputRoots({profile}), engine = {createArchive, inspectArchive, restoreArchive}}) {
+  getRoots = profile => resolveOutputRoots({profile}), engine = {createArchive, inspectArchive, restoreArchive},
+  migration = {inspectMigration, importMigration}}) {
   const csrfSecret = randomBytes(32);
   const peers = new WeakMap();
   const plans = new Map();
@@ -400,19 +417,23 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
         return;
       }
 
-      const source = await findArchive(roots.backup, params.file);
-      const password = passwordFor(params);
+      const {source, stamp} = await findArchive(roots.backup, params.file);
+      signal.throwIfAborted();
       if (action === 'inspect') {
+        const password = passwordFor(params);
         const archive = await engine.inspectArchive({source, password, signal});
         if (archive.metadata?.kind !== 'dshm-backup' || archive.metadata.dsh !== runtimeVersion ||
             typeof archive.archiveId !== 'string' || !/^[a-f0-9]{64}$/u.test(archive.archiveId)) {
           throw new ApiError(400, '这不是当前版本可恢复的 DSHM 备份。');
         }
+        if (!sameArchiveStamp(stamp, await statIfExists(source, {bigint:true}))) throw obsoletePreview();
         signal.throwIfAborted();
         const groups = restoreChoices(archive);
         const preview = hex(24);
-        boundedSet(previews, preview, {csrf, source, restore:roots.restore, id:archive.archiveId,
-          groups, paths:archive.files.map(entry => entry.path), expires:Date.now() + shortLifetime}, 4);
+        // The authenticated archive parser bounds metadata, path lengths and file count.
+        // Keep only those inputs and restore choices, never the password or file contents.
+        boundedSet(previews, preview, {csrf, source, stamp, home:roots.home, restore:roots.restore, id:archive.archiveId,
+          groups, metadata:archive.metadata, paths:archive.files.map(entry => entry.path), expires:Date.now() + shortLifetime}, 4);
         const createdAt = typeof archive.metadata.createdAt === 'string' ? archive.metadata.createdAt.slice(0, 64) : '';
         send(res, 200, {ok:true, preview, report:previewReport(archive.metadata.coverage), files:archive.files.length,
           createdAt, choices:[...groups.values()].map(({id,label}) => ({id,label}))});
@@ -421,7 +442,42 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
 
       const preview = isIdentifier(params.preview) && previews.get(params.preview);
       if (!preview || preview.csrf !== csrf || preview.source !== source || preview.restore !== roots.restore ||
-          !preview.groups.has(params.selection)) throw obsoletePreview();
+          preview.home !== roots.home || preview.expires <= Date.now()) throw obsoletePreview();
+      if (action === 'prepare-import' || action === 'import') {
+        // A stat stamp detects obvious replacements without retaining or asking for a
+        // password here. Only the archive engine can reauthenticate its fingerprint.
+        if (!sameArchiveStamp(preview.stamp, stamp)) {
+          previews.delete(params.preview);
+          throw obsoletePreview();
+        }
+        const inputs = {archivePaths:preview.paths, metadata:preview.metadata};
+        if (action === 'prepare-import') {
+          const summary = await migration.inspectMigration(inputs);
+          signal.throwIfAborted();
+          if (preview.expires <= Date.now()) throw obsoletePreview();
+          const importPlan = hex(24);
+          preview.importPlan = importPlan;
+          send(res, 200, {ok:true, importPlan, summary});
+          return;
+        }
+
+        if (params.confirm !== true) throw new ApiError(400, '请明确确认导入到新的隔离数据目录。');
+        if (!isIdentifier(params.importPlan) || preview.importPlan !== params.importPlan) throw obsoleteImportPlan();
+        const password = passwordFor(params);
+        // Consume before running any side effect, even if the password later fails.
+        previews.delete(params.preview);
+        const directory = await ensureChildDir(roots.home, join(roots.home, 'backup', 'migration-targets'));
+        signal.throwIfAborted();
+        const target = join(directory, newId('migration'));
+        const {files, summary} = await migration.importMigration({source, password, target,
+          expectedArchiveId:preview.id, ...inputs, signal});
+        signal.throwIfAborted();
+        send(res, 201, {ok:true, target, files, summary});
+        return;
+      }
+
+      const password = passwordFor(params);
+      if (!preview.groups.has(params.selection)) throw obsoletePreview();
       previews.delete(params.preview);
       await ensureChildDir(roots.home, roots.restore);
       const target = join(roots.restore, newId('restore'));
