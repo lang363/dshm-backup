@@ -33,7 +33,7 @@ function excluded(category, reason) {
  * @param {{home: string, signal?: AbortSignal}} options
  * @returns {Promise<{files: {source: string, path: string}[], report: {category:string,status:string,reason?:string,count?:number,bytes?:number}[]}>}
  */
-export async function collectHome({ home, signal }) {
+export async function collectHome({ home, preferences, signal }) {
   if (typeof home !== 'string' || !isAbsolute(home)) throw new TypeError('备份的数据根必须是绝对路径')
   const files = []
   const report = []
@@ -58,6 +58,10 @@ export async function collectHome({ home, signal }) {
   // All segments come from a fixed allowlist or a single enumerated basename.
   // Reject symlinks even when they point at an otherwise approved path.
   async function category(name, collect, notes) {
+    if (preferences?.[name] === false) {
+      report.push(excluded(name, '已在备份设置中关闭，此次不扫描'))
+      return
+    }
     const issues = new Set()
     let count = 0
     let bytes = 0

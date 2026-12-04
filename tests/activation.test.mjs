@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apply, inject, route } from '../src/host.mjs';
+import { apply, inject } from '../src/host.mjs';
 
 test('Cordis activates the plugin with only webServer available', () => {
   const dependencies = Array.isArray(inject) ? inject : Object.keys(inject);
@@ -16,7 +16,8 @@ test('Cordis activates the plugin with only webServer available', () => {
   let registered;
   let dispose;
   apply({ webServer, get: name => services.get(name), effect: run => { dispose = run(); } });
-  assert.equal(registered.path, route);
+  assert.equal(registered.path, '/dshm-backup/api');
+  assert.equal(registered.kind, 'exact');
   assert.equal(registered.auth, 'required');
   dispose();
   assert.equal(registered, undefined);

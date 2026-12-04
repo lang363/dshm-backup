@@ -103,19 +103,32 @@ async function detectPlugins({ctx, profile, configured, signal}) {
   return {roots: [...roots], unresolved, available: Boolean(packages && typeof ctx.loader?.entries === 'function')};
 }
 
-export async function collectBackup({home, ctx, profile, pluginRoots = [], workspaceRoots = [], reviewedFiles = [], signal}) {
-  const discovered = await detectPlugins({ctx, profile, configured: pluginRoots, signal});
+export async function collectBackup({home, ctx, profile, pluginRoots = [], workspaceRoots = [], reviewedFiles = [], preferences, signal}) {
+  const enabled = key => preferences?.[key] !== false;
+  const excluded = category => ({category, status:'excluded', reason:'已在备份设置中关闭，此次不扫描'});
+  const discovered = enabled('plugins') ? await detectPlugins({ctx, profile, configured: pluginRoots, signal}) : null;
   const canonicalHome = await realpath(home);
   // A workspace may not contain the live DSH tree, including its credentials and staging.
-  const blockedRoots = workspaceRoots.filter(root => root === canonicalHome || isWithin(root, canonicalHome) || isWithin(canonicalHome, root));
+  const wantedRoots = enabled('workspaceFiles') ? workspaceRoots : [];
+  const blockedRoots = wantedRoots.filter(root => root === canonicalHome || isWithin(root, canonicalHome) || isWithin(canonicalHome, root));
   const [user, plugins, extra] = await Promise.all([
-    collectHome({home, signal}), collectPlugins({home, pluginRoots: discovered.roots, signal}),
-    collectExtra({workspaceRoots: workspaceRoots.filter(root => !blockedRoots.includes(root)), reviewedFiles, signal}),
+    collectHome({home:canonicalHome, preferences, signal}),
+    discovered ? collectPlugins({home:canonicalHome, pluginRoots:discovered.roots, signal})
+      : {files:[], packages:[], report:[excluded('plugins')]},
+    collectExtra({workspaceRoots:wantedRoots.filter(root => !blockedRoots.includes(root)),
+      reviewedFiles:enabled('reviewedFiles') ? reviewedFiles : [], signal}),
   ]);
-  const covered = new Set(extra.report.map(row => row.category));
-  const report = [...user.report.filter(row => !covered.has(row.category)), ...plugins.report, ...extra.report];
+  const extraReport = [...extra.report];
+  for (const category of ['workspaceFiles','reviewedFiles']) {
+    if (!enabled(category)) extraReport.push(excluded(category));
+    else if (!extraReport.some(row => row.category === category)) {
+      extraReport.push({category, status:'missing', reason:'没有配置可归档的授权路径'});
+    }
+  }
+  const covered = new Set(extraReport.map(row => row.category));
+  const report = [...user.report.filter(row => !covered.has(row.category)), ...plugins.report, ...extraReport];
   if (blockedRoots.length) report.push({category:'workspaceFiles', status:'partial', reason:'已拒绝包含或位于活动 DSH 数据目录内的工作区。'});
-  if (!discovered.available || discovered.unresolved > 0) {
+  if (discovered && (!discovered.available || discovered.unresolved > 0)) {
     report.push({category:'pluginRuntime', status:'partial', reason: discovered.available
       ? `${discovered.unresolved} 条运行项未定位到可备份的插件包。`
       : '没有可用的运行时插件目录，只扫描已知安装目录和明确指定的包。'});
