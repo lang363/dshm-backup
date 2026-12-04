@@ -21,6 +21,9 @@ window.__ModuleLoader__.load({
       ...fields.map(([key, label]) => [key, label]),
       ['config', '原始配置'], ['skills', '技能'], ['presets', '预设'], ['pluginRuntime', '运行时插件发现'],
     ]);
+    const importFields = [
+      ['sessions', '会话'], ['attachments', '附件'], ['workspaces', '工作区'], ['plugins', '插件包'],
+    ];
     const statuses = new Map([
       ['included', ['已纳入', 'success']], ['partial', ['部分覆盖', 'warning']],
       ['missing', ['未发现', 'quiet']], ['excluded', ['不包含', 'neutral']], ['skipped', ['已跳过', 'warning']],
@@ -103,6 +106,12 @@ window.__ModuleLoader__.load({
       return Number.isFinite(time) ? dates.format(time) : '';
     }
     const facts = (...values) => values.filter(Boolean).join(' · ');
+    const validCount = value => Number.isSafeInteger(value) && value >= 0;
+    function validImportSummary(summary) {
+      return summary && importFields.every(([key]) => validCount(summary[key])) &&
+        typeof summary.requiresOriginalPaths === 'boolean' &&
+        Array.isArray(summary.warnings) && summary.warnings.every(warning => typeof warning === 'string');
+    }
 
     function Note({ children, id }) {
       return h('p', { className: 'db-note', id }, children);
@@ -130,6 +139,16 @@ window.__ModuleLoader__.load({
         report.length > 100 ? h('li', { key: 'more' }, '仅显示前 100 项覆盖记录。') : null);
     }
 
+    function ImportSummary({ summary }) {
+      if (!validImportSummary(summary)) return null;
+      return h('div', { className: 'db-copy' },
+        h('p', null, facts(...importFields.map(([key, label]) => `${label}：${counts.format(summary[key])}`))),
+        summary.requiresOriginalPaths ? h(Note, null, '此备份含有依赖原工作区路径的记录。目标设备上的路径如果不同，旧会话不一定能继续操作该工作区。') : null,
+        summary.warnings.length ? h('ul', { className: 'db-report db-note', 'aria-label': '恢复提示' },
+          ...summary.warnings.slice(0, 100).map((warning, index) => h('li', { key: index }, warning)),
+          summary.warnings.length > 100 ? h('li', { key: 'more' }, '仅显示前 100 条恢复提示。') : null) : null);
+    }
+
     function Password({ inputRef, label, creating, disabled, description }) {
       const id = useId();
       return h('label', { className: 'db-label', htmlFor: id }, label,
@@ -153,6 +172,7 @@ window.__ModuleLoader__.load({
       const createConfirm = useRef(null);
       const inspectPassword = useRef(null);
       const restorePassword = useRef(null);
+      const importPassword = useRef(null);
       const inFlight = useRef(null);
       const [state, setState] = useState(null);
       const [draft, setDraft] = useState(null);
@@ -164,15 +184,20 @@ window.__ModuleLoader__.load({
       const [created, setCreated] = useState(null);
       const [file, setFile] = useState('');
       const [preview, setPreview] = useState(null);
+      const [restoreMode, setRestoreMode] = useState('extract');
       const [selection, setSelection] = useState('');
       const [acceptedRestore, setAcceptedRestore] = useState(false);
       const [restored, setRestored] = useState(null);
+      const [importPlan, setImportPlan] = useState(null);
+      const [acceptedImport, setAcceptedImport] = useState(false);
+      const [imported, setImported] = useState(null);
 
       const dirty = state && draft && fields.some(([key]) => draft[key] !== state.preferences[key]);
       const busy = pending !== null;
       const blocked = busy || needsReload;
       const selectedFile = state?.archives.find(item => item.name === file);
       const selectedChoice = preview?.choices.find(choice => choice.id === selection);
+      const currentImportPlan = importPlan && importPlan.file === file && importPlan.preview === preview?.preview ? importPlan : null;
 
       function resetPlan() {
         takePassword(createPassword);
@@ -181,10 +206,22 @@ window.__ModuleLoader__.load({
         setPlan(null);
       }
 
-      function resetPreview() {
+      function resetExtraction() {
         takePassword(restorePassword);
         setAcceptedRestore(false);
         setSelection('');
+      }
+
+      function resetImportPlan() {
+        takePassword(importPassword);
+        setAcceptedImport(false);
+        setImportPlan(null);
+      }
+
+      function resetPreview() {
+        resetExtraction();
+        resetImportPlan();
+        setRestoreMode('extract');
         setPreview(null);
       }
 
@@ -223,8 +260,10 @@ window.__ModuleLoader__.load({
           setDraft(dirty ? draft : preferences);
           setNeedsReload(false);
           if (needsReload || (state && fields.some(([key]) => preferences[key] !== state.preferences[key]))) resetPlan();
-          if (needsReload || (file && !archives.some(item => item.name === file))) resetPreview();
-          if (file && !archives.some(item => item.name === file)) setFile('');
+          const nextFile = archives.find(item => item.name === file);
+          if (needsReload || (state && state.csrf !== data.csrf) || (file && !nextFile) ||
+            (preview && (nextFile?.bytes !== selectedFile?.bytes || nextFile?.modifiedAt !== selectedFile?.modifiedAt))) resetPreview();
+          if (file && !nextFile) setFile('');
           if (state) setFeedback({ zone: 'setup', message: '备份状态已刷新。' });
         });
       }
@@ -292,6 +331,7 @@ window.__ModuleLoader__.load({
         void run('restore', '正在验证备份包…', async signal => {
           resetPreview();
           setRestored(null);
+          setImported(null);
           const data = await request(signal, { action: 'inspect', file, password }, state.csrf);
           const choices = Array.isArray(data.choices) ? data.choices.filter(choice =>
             typeof choice?.id === 'string' && choice.id && typeof choice.label === 'string') : [];
@@ -303,7 +343,7 @@ window.__ModuleLoader__.load({
 
       function restore(event) {
         event.preventDefault();
-        if (blocked || !preview || preview.file !== file || !selectedChoice || !acceptedRestore) return;
+        if (blocked || restoreMode !== 'extract' || !preview || preview.file !== file || !selectedChoice || !acceptedRestore) return;
         const password = takePassword(restorePassword);
         if (!password) return;
         void run('restore', '正在恢复到隔离目录，请保持设置打开…', async signal => {
@@ -318,6 +358,47 @@ window.__ModuleLoader__.load({
         });
       }
 
+      function prepareImport() {
+        if (blocked || restoreMode !== 'import' || !preview || preview.file !== file) return;
+        void run('import', '正在预览干净恢复环境（不会写入文件）…', async signal => {
+          resetImportPlan();
+          try {
+            const data = await request(signal, { action: 'prepare-import', file, preview: preview.preview }, state.csrf);
+            if (typeof data.importPlan !== 'string' || !data.importPlan || !validImportSummary(data.summary)) {
+              throw new RequestError('服务没有返回有效的恢复计划，请重新准备。');
+            }
+            if (signal.aborted) return;
+            setImportPlan({ file, preview: preview.preview, token: data.importPlan, summary: data.summary });
+          } catch (error) {
+            if (!signal.aborted && (error.status === 409 || error.status === 404)) resetPreview();
+            throw error;
+          }
+        });
+      }
+
+      function importBackup(event) {
+        event.preventDefault();
+        if (blocked || inFlight.current || restoreMode !== 'import' || !currentImportPlan || !acceptedImport) return;
+        const password = takePassword(importPassword);
+        if (!password) return;
+        void run('import', '正在创建干净恢复环境，请保持设置打开…', async signal => {
+          try {
+            const data = await request(signal, {
+              action: 'import', file, preview: currentImportPlan.preview,
+              importPlan: currentImportPlan.token, password, confirm: true,
+            }, state.csrf);
+            if (typeof data.target !== 'string' || !data.target) throw new RequestError('服务没有返回目标路径，无法确认是否已创建恢复环境。');
+            if (signal.aborted) return;
+            setImported({ target: data.target, files: data.files, summary: data.summary });
+          } catch (error) {
+            const message = error instanceof RequestError ? error.message : '无法确认恢复结果，请先检查是否已创建目标目录。';
+            throw new RequestError(`${message} 如需再试，请重新验证备份包。`, error?.status);
+          } finally {
+            if (!signal.aborted) resetPreview(); // The host may have consumed both tokens, even if import failed.
+          }
+        });
+      }
+
       function messages(zone) {
         if (pending?.zone === zone) return h(Notice, null, pending.text);
         if (feedback?.zone === zone) return h(Notice, { error: feedback.error }, feedback.message);
@@ -328,7 +409,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'db-group' },
           h('div', { className: 'db-copy' },
             h('h2', null, '备份与恢复'),
-            h(Note, null, '在本机创建加密备份，或把备份内容恢复到隔离目录。不会联网或覆盖当前 DSHM 数据。')),
+            h(Note, null, '在本机创建加密备份、按类别隔离提取，或为备份创建独立的数据根。不会覆盖当前 DSHM 数据。')),
           state?.directory ? h(Note, null, '备份包目录：', h(Path, null, state.directory)) : null,
           messages('setup'),
           needsReload || (!state && !busy) ? h(Actions, null,
@@ -379,7 +460,7 @@ window.__ModuleLoader__.load({
               h('summary', null, '本次备份实际覆盖范围'), h(Report, { report: created.report })) : null) : null) : null,
         state ? h('section', { className: 'db-group', 'aria-labelledby': `${id}-restore` },
           h('div', { className: 'db-copy' },
-            h('h3', { id: `${id}-restore` }, '验证与隔离恢复'),
+            h('h3', { id: `${id}-restore` }, '验证与恢复'),
             h(Note, null, '把已有的 .dshmbak 包放进备份包目录，刷新列表后选择。验证不会解包到磁盘。')),
           h(Actions, null, h(Button, { variant: 'outline', disabled: busy, onClick: loadStatus }, '刷新备份包列表')),
           !state.archives.length ? h(Note, null, '目录中还没有可选的备份包。') :
@@ -392,7 +473,8 @@ window.__ModuleLoader__.load({
                     setFile(event.target.value);
                     resetPreview();
                     setRestored(null);
-                    if (feedback?.zone === 'restore') setFeedback(null);
+                    setImported(null);
+                    if (feedback?.zone === 'restore' || feedback?.zone === 'import') setFeedback(null);
                   },
                 }, h('option', { value: '' }, '请选择备份包'), ...state.archives.map(item =>
                   h('option', { key: item.name, value: item.name }, item.name)))),
@@ -404,7 +486,18 @@ window.__ModuleLoader__.load({
             preview.createdAt ? h(Note, null, dateText(preview.createdAt) ? `备份时间：${dateText(preview.createdAt)}` : '') : null,
             Array.isArray(preview.report) && preview.report.length ? h('details', null,
               h('summary', null, '查看备份覆盖范围'), h(Report, { report: preview.report })) : null,
-            h('form', { className: 'db-form', autoComplete: 'off', onSubmit: restore },
+            h('label', { className: 'db-label' }, '恢复方式',
+              h('select', {
+                className: 'db-select', value: restoreMode, disabled: blocked,
+                onChange: event => {
+                  setRestoreMode(event.target.value);
+                  resetExtraction();
+                  resetImportPlan();
+                  if (feedback?.zone === 'restore' || feedback?.zone === 'import') setFeedback(null);
+                },
+              }, h('option', { value: 'extract' }, '按类别隔离提取（默认）'), h('option', { value: 'import' }, '创建干净恢复环境'))),
+            h(Note, null, '隔离提取只解包所选内容；干净恢复环境生成独立的会话与附件数据根，并分开暂存可恢复的工作区文件与插件包。'),
+            restoreMode === 'extract' ? h('form', { className: 'db-form', autoComplete: 'off', onSubmit: restore },
               h('label', { className: 'db-label' }, '恢复内容',
                 h('select', {
                   className: 'db-select', value: selection, required: true, disabled: blocked,
@@ -418,12 +511,29 @@ window.__ModuleLoader__.load({
               h(Note, null, '只解包到新的隔离目录，不覆盖当前数据、不安装插件，也不启动定时任务。'),
               h(Password, { inputRef: restorePassword, label: '再次输入备份包口令', disabled: blocked || !selectedChoice }),
               h(Checkbox, { label: '确认仅恢复所选内容到隔离目录', checked: acceptedRestore, disabled: blocked || !selectedChoice, onChange: setAcceptedRestore }),
-              h(Actions, null, h(Button, { type: 'submit', variant: 'primary', disabled: blocked || !selectedChoice || !acceptedRestore }, '确认隔离恢复')))) : null,
+              h(Actions, null, h(Button, { type: 'submit', variant: 'primary', disabled: blocked || !selectedChoice || !acceptedRestore }, '确认隔离恢复')))
+            : h('div', { className: 'db-form' },
+              h(Note, null, '不会写入当前运行数据，不会自动安装插件或启用定时任务，也不会改写工作区原路径。目标设备上需要另行添加工作区；原路径缺失时请选择对应的实际目录。'),
+              h(Actions, null, h(Button, { variant: 'outline', disabled: blocked, onClick: prepareImport }, currentImportPlan ? '重新准备恢复计划' : '预览恢复计划')),
+              currentImportPlan ? h('form', { className: 'db-form', autoComplete: 'off', onSubmit: importBackup },
+                h('strong', { role: 'status' }, '恢复计划已就绪'),
+                h(ImportSummary, { summary: currentImportPlan.summary }),
+                h(Note, null, '创建后会留下解密后的文件，请妥善保管目标目录。'),
+                h(Password, { inputRef: importPassword, label: '再次输入备份包口令', disabled: blocked }),
+                h(Checkbox, { label: '确认只向新目录写入恢复数据，不替换当前环境', checked: acceptedImport, disabled: blocked, onChange: setAcceptedImport }),
+                h(Actions, null, h(Button, { type: 'submit', variant: 'primary', disabled: blocked || !acceptedImport }, '创建干净恢复环境'))) : null)) : null,
           messages('restore'),
+          messages('import'),
           restored ? h('div', { className: 'db-inset', role: 'status' },
             h('strong', null, facts('已恢复到隔离目录', filesText(restored.files))),
             h('p', null, h(Path, null, restored.target)),
-            h(Note, null, '当前 DSHM 的数据和设置未被替换。')) : null) : null);
+            h(Note, null, '当前 DSHM 的数据和设置未被替换。')) : null,
+          imported ? h('div', { className: 'db-inset', role: 'status' },
+            h('strong', null, facts('已创建干净恢复环境', filesText(imported.files))),
+            h('p', null, '目标目录：', h(Path, null, imported.target)),
+            h(Note, null, '独立数据根：', h(Path, null, `${imported.target}/dsh-home`)),
+            h(ImportSummary, { summary: imported.summary }),
+            h(Note, null, '当前 DSHM 未切换数据根。工作区需要在目标设备上另行添加。')) : null) : null);
     }
 
     function apply(ctx) {
