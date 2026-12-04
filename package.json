@@ -1,0 +1,16 @@
+{
+  "name": "dshm-backup",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local encrypted DSHM backup and isolated extraction",
+  "exports": {
+    ".": "./src/host.mjs",
+    "./archive": "./src/archive.mjs"
+  },
+  "bin": { "dshm-backup": "./src/cli.mjs" },
+  "files": ["src", "cordis.patch.yml", "README.md"],
+  "scripts": { "test": "node --test tests/*.test.mjs" },
+  "engines": { "node": ">=22", "dsh": "0.2.3-alpha.3" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
