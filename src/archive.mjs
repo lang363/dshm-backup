@@ -527,7 +527,7 @@ export async function inspectArchive({ source, password, signal }) {
 }
 
 /** Authenticate all records, even unselected files; publish only into a new directory. */
-export async function restoreArchive({ source, password, target, select, signal, expectedArchiveId }) {
+export async function restoreArchive({ source, password, target, select, signal, expectedArchiveId, prepareOutput }) {
   checkAbort(signal);
   if (expectedArchiveId !== undefined &&
       (typeof expectedArchiveId !== 'string' || !/^[a-f0-9]{64}$/u.test(expectedArchiveId))) {
@@ -549,6 +549,9 @@ export async function restoreArchive({ source, password, target, select, signal,
     if (expectedArchiveId !== undefined && expectedArchiveId !== archiveId) {
       throw fail('ERR_DSHM_ARCHIVE_ID', 'Archive differs from the verified preview');
     }
+    // A trusted, in-process caller may validate and reorganize the private
+    // staging tree. It never runs before the whole archive has authenticated.
+    await prepareOutput?.({directory:stage.path, metadata, restored, signal});
     await publishStage(location, stage, signal, () => verify(snap));
     return { archiveId, metadata, files, restored, target: location.path };
   } catch (error) {
