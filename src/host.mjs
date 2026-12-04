@@ -4,7 +4,8 @@ import { createArchive, inspectArchive, restoreArchive } from './archive.mjs';
 import { buildMetadata, collectBackup, ensureChildDir, extension, listArchives, newId, resolveOutputRoots, runtimeVersion, validBackupName } from './backup.mjs';
 
 export const name = 'dshm-backup';
-export const inject = { required: ['webServer'], optional: ['profileContext', 'sessionPersistence', 'pluginPackages'] };
+// Cordis treats every inject key as a required service name. Optional services use ctx.get().
+export const inject = ['webServer'];
 export const route = '/dshm-backup';
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const loopbackHost = new Set(['127.0.0.1', '[::1]', 'localhost']);
