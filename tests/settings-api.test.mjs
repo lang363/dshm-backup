@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
-import { createArchive } from '../src/archive.mjs';
+import { createArchive, inspectArchive } from '../src/archive.mjs';
 import { buildMetadata } from '../src/backup.mjs';
 import { defaultPreferences } from '../src/preferences.mjs';
 import { createBackupSettingsHandler, settingsApiRoute } from '../src/settings-api.mjs';
@@ -192,4 +192,150 @@ test('one task at a time; inspected archive fingerprint and selection control is
   assert.equal(await readFile(join(restored.body.target, 'plugins/demo/b.mjs'), 'utf8'), 'plugin bytes, never executed');
   await assert.rejects(lstat(join(restored.body.target, 'home')), {code:'ENOENT'});
   assert.equal((await restore(latest.body.preview)).status, 409);
+});
+
+const migrationSummary = {
+  sessions:1, attachments:0, workspaces:0, plugins:0, requiresOriginalPaths:false, warnings:[],
+};
+
+async function migrationArchive(root, roots) {
+  const file = 'migration-fixture.dshmbak';
+  const source = join(roots.backup, file);
+  const archivePath = 'home/sessions/fixture.jsonl';
+  const input = join(root, 'migration-payload');
+  const files = [{source:input, path:archivePath}];
+  const metadata = buildMetadata({files, report, packages:[]});
+  await mkdir(roots.backup, {recursive:true});
+  await writeFile(input, 'synthetic session');
+  const build = () => createArchive({target:source, password, files, metadata});
+  const {archiveId} = await build();
+  const replace = async () => { await rm(source); return build(); };
+  return {archiveId, archivePath, file, source, metadata, replace};
+}
+
+test('clean import requires an owner-session plan and explicit confirmation; Host chooses a fresh isolated target', async t => {
+  const inspected = [], imported = [];
+  const {root, roots, handler} = await fixture(t, {migration:{
+    inspectMigration(inputs) { inspected.push(inputs); return migrationSummary; },
+    async importMigration(inputs) {
+      imported.push(inputs);
+      await assert.rejects(lstat(inputs.target), {code:'ENOENT'});
+      const checked = await inspectArchive(inputs);
+      assert.equal(checked.archiveId, inputs.expectedArchiveId);
+      await mkdir(join(inputs.target, 'dsh-home'), {recursive:true});
+      await writeFile(join(inputs.target, 'dsh-home', 'fixture'), 'imported');
+      return {files:1, summary:migrationSummary};
+    },
+  }});
+  const {archiveId, archivePath, file, source, metadata} = await migrationArchive(root, roots);
+  const sentinel = join(roots.home, 'live');
+  await writeFile(sentinel, 'must not change');
+  const migrationRoot = join(roots.home, 'backup', 'migration-targets');
+  const {csrf} = (await request(handler)).body;
+  const post = body => request(handler, {body, csrf});
+  const inspect = () => post({action:'inspect', file, password});
+  assert.equal((await post({action:'prepare-import', file, preview:'f'.repeat(48)})).status, 409);
+  const {preview} = (await inspect()).body;
+  const prepare = {action:'prepare-import', file, preview};
+  const headers = {cookie:`${authCookie}=another-session`};
+  const otherCsrf = (await request(handler, {headers})).body.csrf;
+  assert.equal((await request(handler, {body:prepare, csrf:otherCsrf, headers})).status, 409);
+  assert.equal((await request(handler, {body:prepare, csrf, peer:{principal:{kind:'viewer'}}})).status, 403);
+  assert.equal((await post({...prepare, password})).status, 400);
+  const first = await post(prepare);
+  const planned = await post(prepare);
+  assert.equal(planned.status, 200);
+  const {importPlan} = planned.body;
+  assert.match(importPlan, /^[a-f0-9]{48}$/u);
+  assert.notEqual(first.body.importPlan, importPlan);
+  assert.deepEqual(planned.body, {ok:true, importPlan, summary:migrationSummary});
+  assert.deepEqual(inspected, Array(2).fill({archivePaths:[archivePath], metadata}));
+  await assert.rejects(lstat(migrationRoot), {code:'ENOENT'});
+  const apply = {action:'import', file, preview, importPlan, password, confirm:true};
+  assert.equal((await post({...apply, target:roots.home})).status, 400);
+  assert.equal((await post({...apply, confirm:false})).status, 400);
+  assert.equal((await post({...apply, importPlan:first.body.importPlan})).status, 409);
+  const another = (await inspect()).body.preview;
+  assert.equal((await post({...apply, preview:another})).status, 409);
+  assert.equal(imported.length, 0);
+  const result = await post(apply);
+  assert.equal(result.status, 201);
+  const {target} = result.body;
+  assert.equal(dirname(target), migrationRoot);
+  assert.match(basename(target), /^migration-/u);
+  assert.deepEqual(result.body, {ok:true, target, files:1, summary:migrationSummary});
+  assert.deepEqual(imported, [{source, password, target, expectedArchiveId:archiveId, archivePaths:[archivePath],
+    metadata, signal:imported[0].signal}]);
+  assert.equal(await readFile(join(target, 'dsh-home', 'fixture'), 'utf8'), 'imported');
+  assert.equal(await readFile(sentinel, 'utf8'), 'must not change');
+  assert.equal((await post(apply)).status, 409);
+});
+
+test('clean import rejects changed archives, never follows a linked target parent and forwards cancellation', async t => {
+  let started, mode = 'verify', called = 0, replace;
+  const running = new Promise(resolve => { started = resolve; });
+  const {root, roots, handler} = await fixture(t, {migration:{
+    inspectMigration() { return migrationSummary; },
+    async importMigration(inputs) {
+      called++;
+      if (mode === 'verify') {
+        // Simulate a replacement just after the API's stat-based preflight.
+        await replace();
+        const checked = await inspectArchive(inputs);
+        if (checked.archiveId !== inputs.expectedArchiveId) {
+          throw Object.assign(new Error('internal detail'), {code:'ERR_DSHM_ARCHIVE_ID'});
+        }
+        assert.fail('a replacement must have a different archive ID');
+      }
+      await new Promise((resolve, reject) => {
+        inputs.signal.addEventListener('abort', () => reject(inputs.signal.reason), {once:true});
+        started(inputs.signal);
+      });
+    },
+  }});
+  const archive = await migrationArchive(root, roots);
+  replace = archive.replace;
+  const {file} = archive;
+  const migrationRoot = join(roots.home, 'backup', 'migration-targets');
+  const controller = new AbortController();
+  const peer = {principal:{kind:'owner'}, signal:controller.signal};
+  const {csrf} = (await request(handler, {peer})).body;
+  const post = body => request(handler, {body, csrf, peer});
+  const inspect = async () => (await post({action:'inspect', file, password})).body.preview;
+  const prepare = preview => post({action:'prepare-import', file, preview});
+  const apply = async () => {
+    const preview = await inspect();
+    const {importPlan} = (await prepare(preview)).body;
+    return {action:'import', file, preview, importPlan, password, confirm:true};
+  };
+  const old = await inspect();
+  await replace();
+  assert.equal((await prepare(old)).status, 409);
+
+  const external = join(root, 'external');
+  await mkdir(external);
+  await symlink(external, migrationRoot);
+  assert.equal((await post(await apply())).status, 400);
+  assert.equal(called, 0);
+  assert.deepEqual(await readdir(external), []);
+  await rm(migrationRoot);
+
+  const raced = await apply();
+  const rejection = await post(raced);
+  assert.equal(rejection.status, 409);
+  assert.ok(!JSON.stringify(rejection.body).includes('internal detail'));
+  assert.equal(called, 1);
+  assert.deepEqual(await readdir(migrationRoot), []);
+  assert.equal((await post(raced)).status, 409);
+
+  mode = 'cancel';
+  const abortable = await apply();
+  const pending = post(abortable);
+  const signal = await running;
+  assert.equal(signal.aborted, false);
+  controller.abort();
+  assert.equal((await pending).status, 400);
+  assert.equal(signal.aborted, true);
+  assert.equal(called, 2);
+  assert.deepEqual(await readdir(migrationRoot), []);
 });
