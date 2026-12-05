@@ -1,9 +1,9 @@
 {
   "name": "dshm-backup",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "Encrypted local DSHM backups and in-app recovery after reinstall",
+  "description": "Encrypted full DSHM backup and in-place restore after reinstall",
   "exports": {
     ".": "./src/host.mjs",
     "./archive": "./src/archive.mjs",
