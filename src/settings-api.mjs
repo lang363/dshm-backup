@@ -6,6 +6,7 @@ import { createArchive, inspectArchive, restoreArchive } from './archive.mjs';
 import { buildMetadata, ensureChildDir, extension, listArchives, newId, resolveOutputRoots, runtimeVersion, validBackupName } from './backup.mjs';
 import { inspectMigration, importMigration } from './migration.mjs';
 import { defaultPreferences } from './preferences.mjs';
+import { receiveArchive, uploadSize } from './reinstall-upload.mjs';
 
 export const settingsApiRoute = '/dshm-backup/api';
 const csrfHeader = 'x-dshm-backup-csrf';
@@ -54,6 +55,10 @@ function failed(res, error) {
     send(res, 409, {ok:false, message:'备份包或源文件在操作期间发生变化，请重新检查或盘点。'});
   } else if (error?.code === 'ERR_DSHM_ARCHIVE_AUTH') {
     send(res, 400, {ok:false, message:'口令不正确，或备份包已损坏。'});
+  } else if (error?.code === 'ERR_DSHM_UPLOAD_FORMAT' || error?.code === 'ERR_DSHM_UPLOAD_UNSAFE') {
+    send(res, 400, {ok:false, message:error.message}, {'Connection':'close'});
+  } else if (error?.code === 'ERR_DSHM_REINSTALL_UNAVAILABLE') {
+    send(res, 409, {ok:false, message:error.message});
   } else if (error?.code === 'ERR_DSHM_MIGRATION_EMPTY') {
     send(res, 400, {ok:false, message:'此备份没有可导入干净数据目录的内容，仍可使用隔离提取。'});
   } else if (error?.code === 'ERR_DSHM_MIGRATION_FORMAT') {
@@ -198,6 +203,7 @@ const fieldsByAction = new Map([
   ['save',['preferences']], ['inventory',[]], ['create',['password','confirmPassword','planId']],
   ['inspect',['file','password']], ['restore',['file','password','preview','selection']],
   ['prepare-import',['file','preview']], ['import',['file','preview','importPlan','password','confirm']],
+  ['backup',['password','confirmPassword']], ['reinstall',['file','preview','password','confirm']],
 ]);
 
 function validateRequest(params) {
@@ -295,7 +301,7 @@ function boundedSet(map, key, value, maxSize) {
 
 export function createBackupSettingsHandler({getOrigin, getProfile, collect, flush,
   getRoots = profile => resolveOutputRoots({profile}), engine = {createArchive, inspectArchive, restoreArchive},
-  migration = {inspectMigration, importMigration}}) {
+  migration = {inspectMigration, importMigration}, reinstall}) {
   const csrfSecret = randomBytes(32);
   const peers = new WeakMap();
   const plans = new Map();
@@ -337,6 +343,7 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
       return;
     }
     const csrf = csrfFor(req, peer, authority);
+    const receiving = req.method === 'POST' && req.headers['x-dshm-backup-upload'] === '1';
     if (req.method === 'POST') {
       const provided = req.headers[csrfHeader];
       if (typeof provided !== 'string' || !/^[a-f0-9]{64}$/u.test(provided) ||
@@ -345,7 +352,7 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
         return;
       }
       const contentType = req.headers['content-type'];
-      if (typeof contentType !== 'string' || contentType.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+      if (!receiving && (typeof contentType !== 'string' || contentType.split(';', 1)[0].trim().toLowerCase() !== 'application/json')) {
         send(res, 415, {ok:false, message:'请求必须使用 JSON 格式。'});
         return;
       }
@@ -360,17 +367,27 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
       signal.throwIfAborted();
       let params;
       if (req.method === 'POST') {
-        params = await readJson(req, signal);
-        validateRequest(params);
+        if (receiving) uploadSize(req);
+        else {
+          params = await readJson(req, signal);
+          validateRequest(params);
+        }
         if (busy) throw new ApiError(409, '已有备份操作在运行，请稍后再试。');
         busy = locked = true;
       }
       signal.throwIfAborted();
       const profile = getProfile();
       const roots = await getRoots(profile);
+      if (receiving) {
+        const directory = await ensureChildDir(roots.download ?? roots.home,roots.backup);
+        const received = await receiveArchive({req,directory,signal});
+        send(res,201,{ok:true,...received});
+        return;
+      }
       if (req.method === 'GET') {
         const [preferences, archives] = await Promise.all([readPreferences(roots.home), archivesAt(roots.backup)]);
-        send(res, 200, {ok:true, preferences, archives, directory:roots.backup, csrf});
+        send(res, 200, {ok:true, preferences, archives, directory:roots.backup, csrf,
+          externalBackup:!!roots.download, canRestore:reinstall?.available?.() === true});
         return;
       }
       const now = Date.now();
@@ -382,6 +399,21 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
         // Discard plans across sessions, even if settings are later changed back.
         for (const [key, entry] of plans) if (entry.home === roots.home) plans.delete(key);
         send(res, 200, {ok:true, preferences});
+        return;
+      }
+      if (action === 'backup') {
+        if (!roots.download) throw new ApiError(409, '无法访问外部备份目录。重新打开 DSHM 并授权下载目录后再试；不会将重装备份只留在应用私有空间。');
+        const password = passwordFor(params, true);
+        await flush?.();
+        signal.throwIfAborted();
+        const plan = await collect({home:roots.home, profile, preferences:defaultPreferences, signal});
+        signal.throwIfAborted();
+        if (!plan.files.length) throw new ApiError(400, '没有可以写入的备份文件。');
+        await ensureChildDir(roots.download, roots.backup);
+        const name = newId('DSHM') + extension;
+        const archive = await engine.createArchive({target:join(roots.backup, name), password, files:plan.files,
+          metadata:buildMetadata(plan), signal});
+        send(res, 201, {ok:true, name, directory:roots.backup, files:archive.files.length, report:previewReport(plan.report)});
         return;
       }
       if (action === 'inventory' || action === 'create') {
@@ -443,6 +475,19 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
       const preview = isIdentifier(params.preview) && previews.get(params.preview);
       if (!preview || preview.csrf !== csrf || preview.source !== source || preview.restore !== roots.restore ||
           preview.home !== roots.home || preview.expires <= Date.now()) throw obsoletePreview();
+      if (action === 'reinstall') {
+        if (params.confirm !== true) throw new ApiError(400, '请确认恢复备份到当前 DSHM。');
+        if (!reinstall?.available?.()) throw new ApiError(409, '当前核心无法使用重装恢复。备份包未修改。');
+        if (!sameArchiveStamp(preview.stamp, stamp)) {
+          previews.delete(params.preview);
+          throw obsoletePreview();
+        }
+        const password = passwordFor(params);
+        previews.delete(params.preview);
+        const summary = await reinstall.restore({roots,source,password,expectedArchiveId:preview.id,archivePaths:preview.paths,signal});
+        send(res, 201, {ok:true,summary});
+        return;
+      }
       if (action === 'prepare-import' || action === 'import') {
         // A stat stamp detects obvious replacements without retaining or asking for a
         // password here. Only the archive engine can reauthenticate its fingerprint.
