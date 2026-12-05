@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { lstat, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { restoreArchive } from './archive.mjs';
 import { ensureChildDir, newId } from './backup.mjs';
@@ -8,7 +9,7 @@ import { readStoredSession, storedSessionPath } from './restore-session-source.m
 const unavailable = message => Object.assign(new Error(message), {code:'ERR_DSHM_REINSTALL_UNAVAILABLE'});
 
 function planPaths(archivePaths) {
-  const groups = new Map(), extras = [], attachments = [];
+  const groups = new Map(), extras = [], attachments = [], homeData = [];
   for (const path of archivePaths) {
     if (path.startsWith('home/sessions/')) {
       const row = storedSessionPath(path);
@@ -17,7 +18,11 @@ function planPaths(archivePaths) {
       groups.get(row.id).push(row);
     } else if (path.startsWith('home/attachments/v1/')) {
       attachments.push(path);
-    } else if (/^(?:plugins|workspaces|reviewed)\//u.test(path) || /^home\/storages\/(?:schedule|workspace)\.json$/u.test(path)) {
+    } else if (path.startsWith('home/')) {
+      // Other DSH home data (config, storages, skills, presets) is restored in
+      // place so the reinstalled app comes back close to its previous state.
+      if (safeRelative(path.slice(5))) homeData.push(path);
+    } else if (/^(?:plugins|workspaces|reviewed)\//u.test(path)) {
       extras.push(path);
     }
   }
@@ -26,7 +31,22 @@ function planPaths(archivePaths) {
     const current = group.filter(row => row.version === 4);
     if (current.length === 1 && group.every(row => row.scope === current[0].scope && row.version <= 4)) sessions.push(current[0]);
   }
-  return {sessions, unsupported:groups.size-sessions.length, extras, attachments};
+  return {sessions, unsupported:groups.size-sessions.length, extras, attachments, homeData};
+}
+
+/** Relative archive paths we are willing to write back into the live data root. */
+// Login data is restored so the signed-in state survives a reinstall; private
+// keys and SSH/cloud configuration are still refused even if present.
+const privateLeaf = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)|\.ssh$|\.gnupg$|\.aws$|\.(?:pem|key|p12|pfx|kdbx)$)/iu;
+function safeRelative(path) {
+  if (typeof path !== 'string' || !path) return null;
+  const parts = path.split('/');
+  if (parts.length > 32 || Buffer.byteLength(path) > 1024) return null;
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..' || Buffer.byteLength(part) > 255) return null;
+    if (/[\\:\u0000-\u001f\u007f]/u.test(part) || privateLeaf.test(part)) return null;
+  }
+  return path;
 }
 
 async function canonicalDirectory(path) {
@@ -75,6 +95,40 @@ async function equalStored(persistence, artifact, header, signal) {
   } finally { await reader.close(); }
 }
 
+/** Write non-session DSH home data back to its original relative location. */
+async function restoreHomeData({roots, directory, paths, signal}) {
+  let restored = 0, updated = 0, failed = 0;
+  for (const path of paths) {
+    signal?.throwIfAborted();
+    const rel = safeRelative(path.slice('home/'.length));
+    if (!rel) { failed++; continue; }
+    try {
+      const parts = rel.split('/');
+      const source = join(directory, ...path.split('/'));
+      const parent = parts.length > 1
+        ? await ensureChildDir(roots.home, join(roots.home, ...parts.slice(0, -1)))
+        : roots.home;
+      const destination = join(roots.home, ...parts);
+      let existed = false;
+      try {
+        const current = await lstat(destination);
+        if (!current.isFile() || current.isSymbolicLink()) { failed++; continue; }
+        existed = true;
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      const temporary = join(parent, `.restore-${newId('file')}.tmp`);
+      await copyFile(source, temporary, constants.COPYFILE_EXCL);
+      await chmod(temporary, 0o600);
+      signal?.throwIfAborted();
+      await rename(temporary, destination);
+      if (existed) updated++; else restored++;
+    } catch {
+      signal?.throwIfAborted();
+      failed++;
+    }
+  }
+  return {restored, updated, failed};
+}
+
 export function createReinstallService(options) {
   const {getServices,restoreAttachments,extractArchive = restoreArchive} = options;
   const hasServices = value => options.catalog?.currentVersion === 4 && typeof value?.registry?.list === 'function' &&
@@ -87,18 +141,18 @@ export function createReinstallService(options) {
     if (typeof expectedArchiveId !== 'string' || !/^[0-9a-f]{64}$/u.test(expectedArchiveId)) throw unavailable('请先验证备份。');
     const catalog = options.catalog;
     const plan = planPaths(archivePaths);
-    if (!plan.sessions.length && !plan.extras.length && !plan.attachments.length) throw unavailable('备份包内没有本版可恢复的内容。');
+    if (!plan.sessions.length && !plan.extras.length && !plan.attachments.length && !plan.homeData.length) throw unavailable('备份包内没有本版可恢复的内容。');
     const parent = await ensureChildDir(roots.home,join(roots.home,'backup','reinstall'));
     const scratch = await mkdtemp(join(parent,'.import-'));
     const before = await lstat(scratch,{bigint:true});
     const directory = join(scratch,'verified');
     const warnings = [];
     const summary = {restoredSessions:0,existingSessions:0,failedSessions:plan.unsupported,restoredAttachments:0,
-      keptPlugins:0,keptWorkspaceFiles:0,warnings};
+      restoredHomeFiles:0,updatedHomeFiles:0,failedHomeFiles:0,keptPlugins:0,keptWorkspaceFiles:0,warnings};
     let movedCwd = 0, attachFailed = 0, nonRoot = 0, started = false;
     try {
       await extractArchive({source,password,target:directory,expectedArchiveId,signal,
-        select:[...plan.sessions.map(row => row.path),...plan.attachments,...plan.extras]});
+        select:[...plan.sessions.map(row => row.path),...plan.attachments,...plan.homeData,...plan.extras]});
       const workspace = plan.sessions.length ? await workspaceFor(services.registry,roots.download) : null;
       const attachments = plan.attachments.length && services.attachments
         ? restoreAttachments?.({paths:plan.attachments,directory,services,signal}) : undefined;
@@ -146,18 +200,30 @@ export function createReinstallService(options) {
           else summary.failedSessions++;
         }
       }
+      if (plan.homeData.length) {
+        started = true;
+        const data = await restoreHomeData({roots,directory,paths:plan.homeData,signal});
+        summary.restoredHomeFiles = data.restored;
+        summary.updatedHomeFiles = data.updated;
+        summary.failedHomeFiles = data.failed;
+        if (data.updated) warnings.push(`${data.updated} 个配置或数据文件已按备份覆盖为备份时的内容。`);
+        if (data.failed) warnings.push(`${data.failed} 个 DSH 数据文件未能写回，原文件保留在备份包中。`);
+        if (plan.homeData.some(path => /^home\/storages\/(?:schedule|workspace)\.json$/u.test(path))) {
+          warnings.push('已写回任务和工作区登记记录；重装后定时任务会按原计划恢复运行，请立即检查并停用不需要的任务。');
+        }
+      }
       if (plan.extras.length) {
-        // Never copy code or recorded tasks into any loader, config or scheduler path.
+        // Plugin and workspace source files are kept verbatim as an archive of
+        // record; they are never installed, loaded or written over live config.
         const supplement = join(scratch,'supplements');
         await mkdir(supplement,{mode:0o700});
-        for (const path of new Set(plan.extras.map(path => path.startsWith('home/') ? 'home/storages' : path.split('/')[0]))) {
-          await rename(join(directory,path),join(supplement,path === 'home/storages' ? 'registry-records' : path));
+        for (const path of new Set(plan.extras.map(path => path.split('/')[0]))) {
+          await rename(join(directory,path),join(supplement,path));
         }
         await rename(supplement,join(parent,newId('supplements')));
         summary.keptPlugins = plan.extras.filter(path => path.startsWith('plugins/')).length;
         summary.keptWorkspaceFiles = plan.extras.filter(path => path.startsWith('workspaces/')).length;
-        warnings.push('插件原文件、工作区补充文件及任务和登记记录仅留作备查；未安装插件、未启动任务或覆盖原工作区。');
-        // The save contains authenticated staging files, but never updates active config.
+        warnings.push('插件原文件与工作区文件已原样留存到恢复目录；未自动安装插件或覆盖工作区。');
       }
       if (attachments) {
         const result = attachments.result();
