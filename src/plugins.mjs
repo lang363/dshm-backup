@@ -18,6 +18,11 @@ const SKIP_NAMES = new Set([
   'host-ready.json', 'keychain.json', 'id_rsa', 'id_ed25519', 'id_dsa', 'id_ecdsa',
 ])
 
+// Login/credential files inside a plugin directory are backed up (encrypted)
+// so a plugin's own sign-in state can be restored. Private keys stay out.
+const CREDENTIAL_FILE = /^(?:\.?(?:credentials?|secrets?|tokens?|cookies?|passwords?|passwd|keyring|keystore|auth|oauth|login|session)(?:$|\.(?:json|ya?ml|toml|txt|ini|dat|enc|db|cfg|conf)$)|\.env(?:[._-]|$)|\.(?:netrc|npmrc)$|_netrc$|keychain\.json$)/i
+const PRIVATE_FILE = /\.(?:pem|key|p12|pfx|jks|kdbx|keystore|gpg)(?:$|-(?:wal|shm|journal)$)/i
+
 function skippedName(name) {
   const lower = name.toLowerCase()
   return SKIP_NAMES.has(lower)
@@ -161,7 +166,8 @@ async function walk(root, dir, parts, archiveRoot, state, files, stats, signal) 
   }
   for (const name of entries) {
     signal?.throwIfAborted()
-    if (skippedName(name) || !safeSegment(name)) { stats.skippedEntries++; continue }
+    const credential = CREDENTIAL_FILE.test(name) && !PRIVATE_FILE.test(name)
+    if ((!credential && skippedName(name)) || !safeSegment(name)) { stats.skippedEntries++; continue }
     const sub = [...parts, name]
     const path = `${archiveRoot}/${sub.join('/')}`
     if (sub.length + archiveRoot.split('/').length > MAX_ARCHIVE_PARTS || Buffer.byteLength(path) > MAX_ARCHIVE_PATH_BYTES) { stats.skippedEntries++; continue }
@@ -176,7 +182,8 @@ async function walk(root, dir, parts, archiveRoot, state, files, stats, signal) 
       state.paths.add(portableKey)
       if (stat.isDirectory()) await walk(root, source, sub, archiveRoot, state, files, stats, signal)
       else {
-        files.push({ source, path })
+        files.push({ source, path, ...(credential ? { category: 'credentials' } : {}) })
+        if (credential) stats.credentialFiles++
         state.bytes += stat.size
       }
     } catch {
@@ -190,7 +197,7 @@ async function walk(root, dir, parts, archiveRoot, state, files, stats, signal) 
 export async function collectPlugins({ home, pluginRoots = [], signal }) {
   const files = []
   const packages = []
-  const stats = { unavailableRoots: 0, profileMissing: false, skippedManifests: 0, skippedEntries: 0, unreadableEntries: 0 }
+  const stats = { unavailableRoots: 0, profileMissing: false, skippedManifests: 0, skippedEntries: 0, unreadableEntries: 0, credentialFiles: 0 }
   const roots = new Set()
   signal?.throwIfAborted()
   await profileRoots(home, roots, stats, signal)
@@ -246,6 +253,7 @@ export async function collectPlugins({ home, pluginRoots = [], signal }) {
   if (stats.skippedManifests) add('skipped', '有包因清单身份不安全、疑含凭据或签名来源、或清单未能归档而整包排除。', { count: stats.skippedManifests })
   if (stats.skippedEntries) add('skipped', '排除了依赖目录、锁文件、疑似凭据或运行数据、链接、特殊文件及不安全路径。', { count: stats.skippedEntries })
   if (stats.unreadableEntries) add('partial', '有文件或目录不可读，未保证这些包完整。', { count: stats.unreadableEntries })
+  if (stats.credentialFiles) add('partial', `插件目录内的登录/凭据文件已一并加密备份（${stats.credentialFiles} 个）。`, { count: stats.credentialFiles })
   add('partial', '不保证纳入所有内置或禁用插件、子包、依赖闭包、原生模块和运行时生成资源；不是离线安装包。源代码和普通资源仍可能硬编码凭据。')
   return { files, report, packages }
 }
