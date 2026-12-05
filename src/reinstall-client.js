@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
       ['sessions', '会话'], ['attachments', '附件'], ['plugins', '插件包'],
       ['schedule', '定时任务'], ['workspace', '工作区登记'], ['workspaceFiles', '工作区文件'],
       ['reviewedFiles', '已审查的独立配置文件'], ['config', '配置'], ['skills', '技能'],
-      ['presets', '预设'], ['pluginRuntime', '运行时插件记录'],
+      ['presets', '预设'], ['pluginRuntime', '运行时插件记录'], ['dshHome', '配置与数据文件'],
     ]);
     const statuses = new Map([
       ['included', ['已纳入', 'success']], ['partial', ['部分覆盖', 'warning']],
@@ -92,9 +92,12 @@ window.__ModuleLoader__.load({
     const countFields = [
       ['restoredSessions', '已导入会话'], ['existingSessions', '已有会话（未覆盖）'],
       ['failedSessions', '未能导入的会话'], ['restoredAttachments', '已恢复附件'],
+      ['restoredHomeFiles', '已写回配置/数据'], ['updatedHomeFiles', '已按备份覆盖'],
+      ['failedHomeFiles', '未能写回的文件'],
       ['restoredWorkspaceFiles', '已恢复工作区文件'], ['keptWorkspaceFiles', '单独保留的工作区文件'],
       ['keptPlugins', '单独保留的插件包'],
     ];
+    const optionalCounts = new Set(['restoredWorkspaceFiles','restoredHomeFiles','updatedHomeFiles','failedHomeFiles']);
     const formatFiles = value => isCount(value) ? `${number.format(value)} 个文件` : '';
     const facts = (...values) => values.filter(Boolean).join(' · ');
 
@@ -126,7 +129,7 @@ window.__ModuleLoader__.load({
 
     function parseSummary(summary) {
       if (!summary || !countFields.every(([key]) =>
-        (key === 'restoredWorkspaceFiles' && summary[key] === undefined) || isCount(summary[key])) ||
+        (optionalCounts.has(key) && summary[key] === undefined) || isCount(summary[key])) ||
         !Array.isArray(summary.warnings) || !summary.warnings.every(warning => typeof warning === 'string')) {
         throw new RequestError('服务没有返回可核实的恢复结果。', undefined, true);
       }
@@ -164,9 +167,11 @@ window.__ModuleLoader__.load({
 
     function RestoreResult({ result }) {
       const { summary, file } = result;
-      const wrote = [summary.restoredSessions, summary.restoredAttachments, summary.restoredWorkspaceFiles].some(value => value > 0);
+      const wrote = [summary.restoredSessions, summary.restoredAttachments, summary.restoredWorkspaceFiles,
+        summary.restoredHomeFiles, summary.updatedHomeFiles].some(value => value > 0);
       const kept = summary.keptPlugins > 0 || summary.keptWorkspaceFiles > 0;
-      const needsAttention = kept || summary.existingSessions > 0 || summary.failedSessions > 0 || summary.warnings.length > 0;
+      const needsAttention = kept || summary.existingSessions > 0 || summary.failedSessions > 0 ||
+        summary.failedHomeFiles > 0 || summary.warnings.length > 0;
       const title = wrote ? (needsAttention ? '已恢复部分内容，请查看结果' : '已恢复到当前 DSHM')
         : kept ? '已单独保留文件，未恢复数据到当前 DSHM'
           : summary.failedSessions > 0 ? '未能恢复数据到当前 DSHM'
@@ -181,6 +186,44 @@ window.__ModuleLoader__.load({
         summary.warnings.length ? h('ul', { className: 'db-report', 'aria-label': '恢复提示' },
           ...summary.warnings.slice(0, 100).map((warning, index) => h('li', { key: index }, warning)),
           summary.warnings.length > 100 ? h('li', { key: 'more' }, '仅显示前 100 条提示。') : null) : null);
+    }
+
+    function InstallPlugins() {
+      const [list, setList] = useState(null);
+      const [message, setMessage] = useState(null);
+      const [busy, setBusy] = useState('');
+      useEffect(() => {
+        let alive = true;
+        fetch('/dshm-backup/plugins', { credentials: 'same-origin', cache: 'no-store' })
+          .then(response => response.json())
+          .then(data => { if (alive && data?.ok && Array.isArray(data.plugins)) setList(data.plugins); })
+          .catch(() => {});
+        return () => { alive = false; };
+      }, []);
+      async function install(spec) {
+        setBusy(spec);
+        setMessage(null);
+        try {
+          const response = await fetch('/dshm-backup/plugins', { method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spec }) });
+          const data = await response.json().catch(() => null);
+          setMessage(data?.ok ? '安装完成，请重启 DSHM 后生效。' : (nonempty(data?.message) ? data.message : '安装未完成。'));
+        } catch {
+          setMessage('无法连接本机安装服务，请重试。');
+        } finally {
+          setBusy('');
+        }
+      }
+      if (!list || !list.length) return null;
+      return h('section', { className: 'db-group', 'aria-label': '安装备份中的插件' },
+        h('div', { className: 'db-copy' }, h('h3', null, '安装备份中的插件'),
+          h(Note, null, '仅能安装可从 npm 或 GitHub 解析的插件，依赖由 DSHM 安装器处理，完成后需重启。纯本地插件无法安装，只能导出文件，不保证运行。')),
+        h('ul', { className: 'db-report' }, ...list.map(pkg => h('li', { key: pkg.name },
+          h('span', null, `${pkg.name} ${pkg.version}`),
+          pkg.installable
+            ? h(Button, { variant: 'outline', disabled: Boolean(busy), onClick: () => install(pkg.spec) }, busy === pkg.spec ? '正在安装…' : '安装')
+            : h(Tag, { tone: 'quiet' }, '仅导出文件，不保证运行')))),
+        message ? notice(message) : null);
     }
 
     function Password({ inputRef, label, creating, disabled, description }) {
@@ -368,7 +411,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dshmReinstall' },
         h('div', { className: 'db-group' },
           h('div', { className: 'db-copy' }, h('h2', null, '备份与恢复'),
-            h(Note, null, '卸载前创建加密备份；重装并启用此插件后，从备份包恢复当前 DSHM 支持的数据。这不是整机备份。')),
+            h(Note, null, '卸载前创建加密备份：备份 DSHM 数据目录内的会话、附件、配置与数据文件，以及可定位的插件与工作区文件。重装后恢复会尽量还原到备份时的状态。')),
           status ? h(Note, null, '备份包目录：', h(Path, null, status.directory)) : null,
           showFeedback('status'),
           !status || stale ? h(Actions, null, h(Button, { variant: 'outline', disabled: busy, onClick: reload }, '重新加载备份状态')) : null),
@@ -415,7 +458,7 @@ window.__ModuleLoader__.load({
               ...Array.from(status.archives.values(), row => h('option', { key: row.name, value: row.name }, row.name)))),
             selected ? h(Note, null, facts(sizeText(selected.bytes), dateText(selected.modifiedAt))) : null,
             selected ? h(Password, { inputRef: inspectPassword, label: '备份包口令', disabled: blocked }) : null,
-            canRestore && selected ? h(Note, null, '恢复会把可读的会话添加到当前 DSHM，不覆盖已有会话，也不自动安装插件或启用任务。') : null,
+            canRestore && selected ? h(Note, null, '恢复会在当前 DSHM 写回会话、附件和配置/数据文件（同名文件按备份覆盖）；已有会话不覆盖，插件不自动安装，任务记录会随之恢复。') : null,
             h(Actions, null, h(Button, { variant: canRestore ? 'primary' : 'outline', type: 'submit', disabled: blocked || !selected }, canRestore ? '恢复' : '仅验证备份包')))
             : h(Note, null, '目录中还没有可选的备份包。'),
           validPreview ? h('div', { className: 'db-box' },
@@ -423,7 +466,8 @@ window.__ModuleLoader__.load({
             dateText(validPreview.createdAt) ? h(Note, null, `备份时间：${dateText(validPreview.createdAt)}`) : null,
             h(Coverage, { report: validPreview.report })) : null,
           showFeedback('restore'),
-          restored ? h(RestoreResult, { result: restored }) : null) : null);
+          restored ? h(RestoreResult, { result: restored }) : null) : null,
+        h(InstallPlugins));
     }
 
     function apply(ctx) {
