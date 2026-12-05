@@ -1,6 +1,6 @@
 {
   "name": "dshm-backup",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "Encrypted full DSHM backup and in-place restore after reinstall",
