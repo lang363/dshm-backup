@@ -94,15 +94,70 @@ test('recovers a synthetic archive into current persistence and workspace servic
   assert.deepEqual([...side],['note']);
   assert.deepEqual(active.get('note').events,[event]);
   assert.deepEqual(filesById.get('sha256:'+hash),file);
-  assert.ok(!await readdir(roots.home).then(v => v.includes('storages')));
+  // Login data is restored so the signed-in state survives a reinstall.
+  assert.equal(await readFile(join(roots.home,'credentials.json'),'utf8'),'excluded');
+  assert.equal(await readFile(join(roots.home,'storages','schedule.json'),'utf8'),'stored, never applied');
   const parent = join(roots.home,'backup','reinstall');
   const [supplement] = await readdir(parent);
-  assert.deepEqual((await readdir(join(parent,supplement))).sort(),['plugins','registry-records']);
+  assert.deepEqual((await readdir(join(parent,supplement))).sort(),['plugins']);
   assert.equal(await readFile(join(parent,supplement,plugin),'utf8'),entries[plugin]);
   const again = await service.restore(input);
   assert.equal(again.existingSessions,1);
   assert.equal(again.restoredAttachments,0);
   assert.equal(active.size,1);
+});
+
+test('restores DSH home configuration and storage documents in place, overwriting to match the backup',async t => {
+  const roots = await fixture(t);
+  const source = join(roots.root,'full-home.dshmbak');
+  const password = 'synthetic full home passphrase';
+  const entries = {
+    [path]:line(row)+line(event),
+    'home/storages/schedule.json':'{"tasks":[{"id":"old"}]}',
+    'home/storages/workspace.json':'{"workspaces":[{"path":"/gone"}]}',
+    'home/config/settings.json':'{"theme":"dark"}',
+    'home/skills/demo/SKILL.md':'# demo skill',
+  };
+  const files = [];
+  for (const [entry,bytes] of Object.entries(entries)) {
+    const file = join(roots.root,`home-entry-${files.length}`);
+    await writeFile(file,bytes);
+    files.push({source:file,path:entry});
+  }
+  const {archiveId:expectedArchiveId} = await createArchive({target:source,password,files,
+    metadata:{kind:'dshm-backup',dsh:runtimeVersion}});
+  // Pre-existing differing content must be replaced by the archived version.
+  await mkdir(join(roots.home,'storages'),{recursive:true});
+  await writeFile(join(roots.home,'storages','schedule.json'),'{"tasks":[]}');
+  const active = new Map();
+  const services = {
+    registry:{list:() => [{path:roots.download,async attachSession(){}}]},
+    persistence:{
+      async stat(id) { return active.get(id); },
+      async create(header,options) {
+        let events = [];
+        return {async append(value) {events = value;},async flush(){},async close() {
+          active.set(header.id,{header,events,inheritedEventCount:options.inheritedEventCount});
+        }};
+      },
+      async open(id) { const stored = active.get(id); return {...stored,
+        async read(start,n) {return {events:stored.events.slice(start,start+n)};}, async close(){}}; },
+    },
+  };
+  const service = createReinstallService({catalog,getServices:() => services});
+  const input = {roots,source,password,expectedArchiveId,archivePaths:Object.keys(entries)};
+  const result = await service.restore(input);
+  assert.equal(result.restoredSessions,1);
+  assert.equal(result.restoredHomeFiles,3);
+  assert.equal(result.updatedHomeFiles,1);
+  assert.equal(result.failedHomeFiles,0);
+  assert.equal(await readFile(join(roots.home,'storages','schedule.json'),'utf8'),entries['home/storages/schedule.json']);
+  assert.equal(await readFile(join(roots.home,'storages','workspace.json'),'utf8'),entries['home/storages/workspace.json']);
+  assert.equal(await readFile(join(roots.home,'config','settings.json'),'utf8'),entries['home/config/settings.json']);
+  assert.equal(await readFile(join(roots.home,'skills','demo','SKILL.md'),'utf8'),entries['home/skills/demo/SKILL.md']);
+  const again = await service.restore(input);
+  assert.equal(again.restoredHomeFiles,0);
+  assert.equal(again.updatedHomeFiles,4);
 });
 
 test('parses every checksummed Zstandard frame and rejects a truncated event frame',async t => {
