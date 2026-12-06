@@ -68,32 +68,6 @@ window.__ModuleLoader__.load({
       return data ?? null;
     }
 
-    function collectWebView() {
-      const out = {};
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (!key || !key.startsWith('dsh-')) continue;
-          const value = localStorage.getItem(key);
-          if (typeof value === 'string' && value.length <= 256 * 1024) out[key] = value;
-        }
-      } catch { /* 站点数据不可读时跳过 */ }
-      return out;
-    }
-
-    function applyWebView(storage) {
-      if (!storage || typeof storage !== 'object') return 0;
-      let count = 0;
-      try {
-        for (const [key, value] of Object.entries(storage)) {
-          if (!key.startsWith('dsh-') || typeof value !== 'string') continue;
-          localStorage.setItem(key, value);
-          count++;
-        }
-      } catch { /* 忽略写入失败 */ }
-      return count;
-    }
-
     async function upload(signal, file, token) {
       const response = await fetch(endpoint, {
         method: 'POST', signal, credentials: 'same-origin', cache: 'no-store',
@@ -138,12 +112,7 @@ window.__ModuleLoader__.load({
             const state = await progressOf(undefined, token);
             if (state?.progress) setProgress(state.progress);
             setJob(state);
-            if (state?.done) {
-              const done = state.result ?? { ok: false, message: '未完成。' };
-              if (zone === 'restore' && done?.ok && done.webView) applyWebView(done.webView);
-              setResult(done);
-              break;
-            }
+            if (state?.done) { setResult(state.result ?? { ok: false, message: '未完成。' }); break; }
           }
         } catch (error) {
           setMessage({ tone: 'err', text: error?.message ?? '操作未完成。' });
@@ -158,7 +127,7 @@ window.__ModuleLoader__.load({
           setMessage({ tone: 'err', text: '口令至少 12 个字符，且两次一致。' });
           return;
         }
-        await runJob('backup', { action: 'backup', password, webView: collectWebView() });
+        await runJob('backup', { action: 'backup', password });
       }
 
       async function pick(event) {
@@ -217,7 +186,6 @@ window.__ModuleLoader__.load({
             h('strong', { className: result.ok ? 'ok' : 'err' },
               result.ok ? (result.restart ? '已恢复，请重启 DSHM' : '备份已创建') : (result.message ?? '未完成')),
             result.ok && result.files ? h('p', { className: 'note' }, `${number.format(result.files)} 个文件 · ${result.name ?? ''}`) : null,
-            result.ok && result.webView ? h('p', { className: 'note' }, `已写回 ${Object.keys(result.webView).length} 项界面设置`) : null,
             result.ok && result.restored !== undefined
               ? h('p', { className: 'note' }, `已写回 ${number.format(result.restored)} 个文件，跳过 ${number.format(result.skipped ?? 0)} 个`)
               : null,

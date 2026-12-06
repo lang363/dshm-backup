@@ -120,7 +120,7 @@ export function apply(ctx, config = {}) {
       const body = early;
       if (body.action === 'backup') {
         return send(res, 202, start('backup', csrf, peer, (task, signal) => engine.backup({
-          profile: profile(), password: body.password, signal, webView: body.webView,
+          profile: profile(), password: body.password, signal,
           onProgress: (done, total, phase) => {
             const state = task.state();
             if (total > 0 && total !== state.total) task.begin(total, { phase: phase ?? '写入', unit: 'files' });
