@@ -1,6 +1,6 @@
 {
   "name": "dshm-backup",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "Encrypted mirror backup of the DSH data directory with full restore",
