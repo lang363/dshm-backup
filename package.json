@@ -1,13 +1,13 @@
 {
   "name": "dshm-backup",
-  "version": "0.8.1",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Encrypted full DSHM backup and automatic in-place restore after reinstall",
+  "description": "Encrypted mirror backup of the DSH data directory with full restore",
   "exports": {
-    ".": "./src/host.mjs",
+    ".": "./src/mirror-host.mjs",
     "./archive": "./src/archive.mjs",
-    "./client": { "default": "./src/reinstall-client.js" },
+    "./client": { "default": "./src/mirror-client.js" },
     "./package.json": "./package.json"
   },
   "bin": { "dshm-backup": "./src/cli.mjs" },
