@@ -48,11 +48,15 @@ function invalid(message, cause) {
 }
 
 function changed(path, cause) {
-  return fail('ERR_DSHM_ARCHIVE_CHANGED', `Input changed while processing: ${path}`, cause);
+  return fail('ERR_DSHM_ARCHIVE_CHANGED', '源文件在读取期间发生变化，已跳过或中止。', cause);
 }
 
 function checkAbort(signal) {
   signal?.throwIfAborted();
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 function toUtf8(str, maxBytes) {
@@ -179,6 +183,32 @@ async function readExact(handle, length, position, signal, eof) {
     offset += bytesRead;
   }
   return bytes;
+}
+
+/** 容忍读取：源文件在读取期间若 stat 发生变化，最多重试 3 次（每次间隔 20 ms）。
+ * 仍不一致时返回 null，由调用方把该文件计入 skipped 并继续，不抛错。 */
+async function hashStable(snap, size, signal) {
+  let attempt = 0;
+  while (attempt < 3) {
+    if (attempt > 0) await sleep(20);
+    attempt++;
+    try {
+      return await readInput(snap, async (input) => {
+        const hash = createHash('sha256');
+        for (let offset = 0; offset < size;) {
+          const length = Math.min(size - offset, CHUNK_BYTES);
+          const chunk = await readExact(input, length, offset, signal, () => changed(snap.path));
+          hash.update(chunk);
+          offset += length;
+        }
+        return hash.digest();
+      });
+    } catch (error) {
+      if (error?.code === 'ERR_DSHM_ARCHIVE_CHANGED') continue;
+      throw error;
+    }
+  }
+  return null;
 }
 
 async function writeExact(handle, bytes, signal) {
@@ -468,6 +498,7 @@ export async function createArchive({ target, password, files, metadata = null, 
   const header = Buffer.concat([MAGIC, randomBytes(SALT_BYTES + PREFIX_BYTES)]);
   const key = await keyFor(password, header, signal);
   const results = [];
+  const skipped = [];
   let stage;
   let archiveId;
   try {
@@ -482,21 +513,28 @@ export async function createArchive({ target, password, files, metadata = null, 
       await writer.frame(MANIFEST, metadataRecord);
       for (const { snap, path, size } of inputs) {
         checkAbort(signal);
+        const digest = await hashStable(snap, size, signal);
+        if (!digest) {
+          // 源文件在多次重试后仍不一致：跳过该文件，记录路径，不抛错，继续归档其余文件。
+          skipped.push(path);
+          if (typeof onProgress === 'function') {
+            try { onProgress(results.length, inputs.length) } catch { /* 进度回调不得中断备份 */ }
+          }
+          continue;
+        }
         const pathBytes = Buffer.from(path, 'utf8');
         const fileRecord = Buffer.allocUnsafe(8 + pathBytes.length);
         fileRecord.writeBigUInt64BE(BigInt(size));
         pathBytes.copy(fileRecord, 8);
         await writer.frame(FILE, fileRecord);
-        const digest = await readInput(snap, async (input) => {
-          const hash = createHash('sha256');
+        // 文件已确认稳定，再次读取以写入数据帧（内存占用受限）。
+        await readInput(snap, async (input) => {
           for (let offset = 0; offset < size;) {
             const length = Math.min(size - offset, CHUNK_BYTES);
             const bytes = await readExact(input, length, offset, signal, () => changed(snap.path));
-            hash.update(bytes);
             await writer.frame(DATA, bytes);
             offset += length;
           }
-          return hash.digest();
         });
         await writer.frame(HASH, digest);
         results.push({ path, size, sha256: digest.toString('hex') });
@@ -515,7 +553,7 @@ export async function createArchive({ target, password, files, metadata = null, 
         await verify(snap);
       }
     });
-    return { archiveId, metadata: JSON.parse(json), files: results };
+    return { archiveId, metadata: JSON.parse(json), files: results, skipped };
   } catch (error) {
     await rethrowAfterCleanup(error, stage, false);
   } finally {

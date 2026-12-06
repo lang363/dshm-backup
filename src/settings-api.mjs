@@ -1,13 +1,14 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath, rename, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createArchive, inspectArchive, restoreArchive } from './archive.mjs';
 import { buildMetadata, ensureChildDir, extension, listArchives, newId, resolveOutputRoots, runtimeVersion, validBackupName } from './backup.mjs';
 import { inspectMigration, importMigration } from './migration.mjs';
 import { defaultPreferences } from './preferences.mjs';
 import { receiveArchive, uploadSize } from './reinstall-upload.mjs';
 import { createProgress } from './progress.mjs';
+import { applyPlugins, takePendingPluginItems } from './reinstall.mjs';
 
 export const settingsApiRoute = '/dshm-backup/api';
 const csrfHeader = 'x-dshm-backup-csrf';
@@ -222,6 +223,7 @@ const fieldsByAction = new Map([
   ['inspect',['file','password']], ['restore',['file','password','preview','selection']],
   ['prepare-import',['file','preview']], ['import',['file','preview','importPlan','password','confirm']],
   ['backup',['password','confirmPassword']], ['reinstall',['file','preview','password','confirm']],
+  ['apply-plugins',['pluginRestoreId']],
   ['progress',[]],
 ]);
 
@@ -544,6 +546,50 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
         task.finish('恢复完成');
         progressByCsrf.set(csrf, {state: task.state(), expires: Date.now() + progressLifetime});
         send(res, 201, {ok:true,summary});
+        return;
+      }
+      if (action === 'apply-plugins') {
+        const {pluginRestoreId} = params;
+        if (typeof pluginRestoreId !== 'string' || !pluginRestoreId) throw new ApiError(400, '缺少插件写回标识。');
+        const items = takePendingPluginItems(pluginRestoreId);
+        if (!items) throw new ApiError(409, '插件写回项已过期或不存在，请重新恢复备份。');
+        const task = createProgress();
+        const totalFiles = items.reduce((sum, item) => sum + item.files.length, 0);
+        task.begin(totalFiles, {phase: '插件', message: '正在将插件写回原路径…'});
+        progressByCsrf.set(csrf, task);
+        let done = 0, applied = 0, failed = 0;
+        const results = [];
+        for (const item of items) {
+          signal?.throwIfAborted();
+          const fileResults = [];
+          for (const file of item.files) {
+            try {
+              const destination = join(item.path, file.relative);
+              const parent = dirname(destination);
+              await mkdir(parent, {mode: 0o700, recursive: true});
+              const temporary = join(parent, `.restore-plugin-${newId('file')}.tmp`);
+              const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+              try {
+                await handle.writeFile(file.content);
+                await handle.sync();
+              } finally {
+                await handle.close();
+              }
+              await rename(temporary, destination);
+              applied++;
+              fileResults.push({relative: file.relative, status: 'applied'});
+            } catch {
+              failed++;
+              fileResults.push({relative: file.relative, status: 'failed'});
+            }
+            done++;
+            task.step(1);
+          }
+          results.push({name: item.name, version: item.version, path: item.path, files: fileResults});
+        }
+        task.finish('插件写回完成');
+        progressByCsrf.set(csrf, {state: task.state(), expires: Date.now() + progressLifetime});
+        send(res, 201, {ok:true, applied, failed, results});
         return;
       }
       if (action === 'prepare-import' || action === 'import') {

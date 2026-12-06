@@ -3,18 +3,20 @@ import { isAbsolute, join } from 'node:path'
 
 // Full-home sweep: everything else under the DSH data root (configuration,
 // storages, skills, presets and other first-party data) so a reinstall can be
-// brought back close to its previous state. The strictly-validated
-// session/attachment trees are never duplicated here.
+// brought back close to its previous state. Known secrets, volatile files and
+// the strictly-validated session/attachment trees are never duplicated here.
 const SKIP_TOP = new Set([
   'sessions', 'attachments', 'backup', 'logs', 'cache', 'tmp', 'node_modules',
-  'downloads', 'restore-staging',
+  'downloads', 'restore-staging', 'install-queue', 'projection', 'projections',
+  'session-projections',
 ])
 // Login data (auth tokens, credential stores, keychain) is included so a
 // reinstall keeps the signed-in state. Private keys and cloud/SSH config stay
 // out: they are not DSHM logins and are dangerous to copy around.
 const CREDENTIAL = /^(?:\.?(?:credentials?|secrets?|tokens?|cookies?|passwords?|passwd|keyring|keystore|auth|oauth|login|session)(?:\.|$)|\.env(?:\.|$)|\.netrc$|\.npmrc$|_netrc$|keychain\.json$)/iu
 const PRIVATE = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)|\.ssh$|\.gnupg$|\.aws$|\.(?:pem|key|p12|pfx|kdbx)$)/iu
-const VOLATILE = /(?:\.lock$|\.tmp$|\.sock$|\.pid$|-wal$|-shm$|-journal$|^\.DS_Store$|^Thumbs\.db$|~$)/iu
+// 易变/运行时文件：按文件名匹配，备份时整体跳过，不进入归档。
+const VOLATILE = /(?:\.lock$|\.tmp$|\.sock$|\.pid$|heartbeat|projection|-wal$|-shm$|-journal$|^\.DS_Store$|^Thumbs\.db$|~$)/iu
 const PORTABLE = /^[^\\/:*?"<>|\u0000-\u001f\u007f]+(?![\s\S])/u
 const DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu
 const MAX_FILES = 100_000

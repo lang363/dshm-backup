@@ -278,7 +278,7 @@ export async function collectPlugins({ home, pluginRoots = [], coreRoots = [], s
     copies.set(key, copy)
     const dependencies = dependencySummary(manifest)
     files.push(...packageFiles)
-    packages.push({ name, version, archiveRoot, ...(Object.keys(dependencies).length ? { dependencies } : {}) })
+    packages.push({ name, version, archiveRoot, sourceRoot: root, ...(Object.keys(dependencies).length ? { dependencies } : {}) })
     bytes += state.bytes
   }
 

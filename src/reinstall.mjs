@@ -1,12 +1,15 @@
 import { isDeepStrictEqual } from 'node:util';
 import { constants } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { restoreArchive } from './archive.mjs';
 import { ensureChildDir, newId } from './backup.mjs';
 import { readStoredSession, storedSessionPath } from './restore-session-source.mjs';
 
 const unavailable = message => Object.assign(new Error(message), {code:'ERR_DSHM_REINSTALL_UNAVAILABLE'});
+
+// 待写回插件项，由 preparePlugins 产生、applyPlugins 消费。恢复过程会立即消费，不再跨请求保留。
+const pendingPlugins = new Map();
 
 function planPaths(archivePaths) {
   const groups = new Map(), extras = [], attachments = [], homeData = [];
@@ -47,6 +50,90 @@ function safeRelative(path) {
     if (/[\\:\u0000-\u001f\u007f]/u.test(part) || privateLeaf.test(part)) return null;
   }
   return path;
+}
+
+/** 扫描已解压的插件原文件，返回待写回列表，不执行任何覆盖。
+ * archivePaths：归档中 plugins/ 下的相对路径；metadata.packages 提供 name/version/archiveRoot/sourceRoot；
+ * directory：restoreArchive 解压后的暂存目录，其下按 archiveRoot 存放了各包文件。
+ * 若 sourceRoot 不存在或不是目录，则跳过该包并记入 warnings。 */
+export async function preparePlugins({archivePaths = [], metadata, directory}) {
+  const items = [];
+  const warnings = [];
+  const packages = Array.isArray(metadata?.packages) ? metadata.packages : [];
+  const wanted = new Set(archivePaths.filter(path => typeof path === 'string' && path.startsWith('plugins/')));
+  for (const pkg of packages) {
+    const {name, version, archiveRoot, sourceRoot} = pkg;
+    if (!name || !archiveRoot || !sourceRoot) continue;
+    // 仅处理本次归档中确实存在的插件包
+    if (!wanted.has(`${archiveRoot}/package.json`) && !archivePaths.some(path => path.startsWith(`${archiveRoot}/`))) continue;
+    let stat;
+    try { stat = await lstat(sourceRoot); } catch {
+      warnings.push(`插件 ${name}@${version} 的原路径 ${sourceRoot} 不存在，已跳过`);
+      continue;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      warnings.push(`插件 ${name}@${version} 的原路径 ${sourceRoot} 不是可写目录，已跳过`);
+      continue;
+    }
+    const archiveDir = join(directory, archiveRoot);
+    let entries;
+    try { entries = await readdir(archiveDir, {recursive: true}); } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    const files = [];
+    for (const entry of entries) {
+      if (!entry || !entry.isFile()) continue;
+      const source = entry.path;
+      const rel = relative(archiveDir, source);
+      let content;
+      try { content = await readFile(source); } catch { continue; }
+      files.push({relative: rel, content, size: content.length});
+    }
+    items.push({name, version, path: sourceRoot, files});
+  }
+  return {items, warnings};
+}
+
+/** 原子写回插件原文件：no-follow、0600、先写临时文件再 rename 覆盖。 */
+export async function applyPlugins({items = []}) {
+  let applied = 0, failed = 0;
+  const results = [];
+  for (const item of items) {
+    const fileResults = [];
+    for (const file of item.files) {
+      const destination = join(item.path, file.relative);
+      try {
+        const parent = dirname(destination);
+        await mkdir(parent, {mode: 0o700, recursive: true});
+        const temporary = join(parent, `.restore-plugin-${newId('file')}.tmp`);
+        const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+        try {
+          await handle.writeFile(file.content);
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await rename(temporary, destination);
+        applied++;
+        fileResults.push({relative: file.relative, status: 'applied'});
+      } catch {
+        failed++;
+        fileResults.push({relative: file.relative, status: 'failed'});
+      }
+    }
+    results.push({name: item.name, version: item.version, path: item.path, files: fileResults});
+  }
+  return {applied, failed, results};
+}
+
+/** 按 id 消费并删除待写回插件项（供设置层调用）。 */
+export function takePendingPluginItems(id) {
+  if (!id || typeof id !== 'string') return undefined;
+  const items = pendingPlugins.get(id);
+  if (!items) return undefined;
+  pendingPlugins.delete(id);
+  return items;
 }
 
 async function canonicalDirectory(path) {
@@ -148,15 +235,16 @@ export function createReinstallService(options) {
     const directory = join(scratch,'verified');
     const warnings = [];
     const summary = {restoredSessions:0,existingSessions:0,failedSessions:plan.unsupported,restoredAttachments:0,
-      restoredHomeFiles:0,updatedHomeFiles:0,failedHomeFiles:0,keptPlugins:0,keptWorkspaceFiles:0,warnings};
+      restoredHomeFiles:0,updatedHomeFiles:0,failedHomeFiles:0,keptPlugins:0,keptWorkspaceFiles:0,pluginRestore:{items:[],warnings:[]},warnings};
     let movedCwd = 0, attachFailed = 0, nonRoot = 0, started = false;
     let progressDone = 0;
     const total = plan.sessions.length + plan.attachments.length + plan.homeData.length + plan.extras.length;
     const advance = (count, phase) => { progressDone += count; onProgress?.(progressDone, total, phase) };
     onProgress?.(0, total, '验证');
     try {
-      await extractArchive({source,password,target:directory,expectedArchiveId,signal,
+      const extracted = await extractArchive({source,password,target:directory,expectedArchiveId,signal,
         select:[...plan.sessions.map(row => row.path),...plan.attachments,...plan.homeData,...plan.extras]});
+      const metadata = extracted.metadata;
       const workspace = plan.sessions.length ? await workspaceFor(services.registry,roots.download) : null;
       const attachments = plan.attachments.length && services.attachments
         ? restoreAttachments?.({paths:plan.attachments,directory,services,signal}) : undefined;
@@ -220,17 +308,37 @@ export function createReinstallService(options) {
         advance(plan.homeData.length, '配置');
       }
       if (plan.extras.length) {
-        // Plugin and workspace source files are kept verbatim as an archive of
-        // record; they are never installed, loaded or written over live config.
-        const supplement = join(scratch,'supplements');
-        await mkdir(supplement,{mode:0o700});
-        for (const path of new Set(plan.extras.map(path => path.split('/')[0]))) {
-          await rename(join(directory,path),join(supplement,path));
+        // 工作区文件与已审查配置按旧方式原样留存到恢复目录，不覆盖工作区；插件原文件不再“保留”，
+        // 而是按原路径写回：先 prepare（本函数内），界面二次确认后再 apply（settings-api 的 apply-plugins 动作）。
+        const keptWorkspace = plan.extras.filter(path => path.startsWith('workspaces/') || path.startsWith('reviewed/'));
+        const pluginPaths = plan.extras.filter(path => path.startsWith('plugins/'));
+        if (keptWorkspace.length) {
+          const supplement = join(scratch,'supplements');
+          await mkdir(supplement,{mode:0o700});
+          for (const path of new Set(keptWorkspace.map(path => path.split('/')[0]))) {
+            await rename(join(directory,path),join(supplement,path));
+          }
+          await rename(supplement,join(parent,newId('supplements')));
         }
-        await rename(supplement,join(parent,newId('supplements')));
-        summary.keptPlugins = plan.extras.filter(path => path.startsWith('plugins/')).length;
-        summary.keptWorkspaceFiles = plan.extras.filter(path => path.startsWith('workspaces/')).length;
-        warnings.push('插件原文件与工作区文件已原样留存到恢复目录；未自动安装插件或覆盖工作区。');
+        summary.keptWorkspaceFiles = keptWorkspace.filter(path => path.startsWith('workspaces/')).length;
+        summary.keptPlugins = pluginPaths.length;
+        if (pluginPaths.length) {
+          // 一次动作完成：直接按原路径写回插件原文件（保留本机修改），最后在结果里汇总。
+          const {items, warnings: prepareWarnings} = await preparePlugins({
+            archivePaths: pluginPaths, metadata, directory,
+          });
+          const appliedResult = await applyPlugins({items});
+          summary.pluginRestore = {
+            applied: appliedResult.applied, failed: appliedResult.failed,
+            packages: appliedResult.results.length,
+            items: appliedResult.results, warnings: prepareWarnings,
+          };
+          if (appliedResult.results.length) {
+            warnings.push(`已按原路径写回 ${appliedResult.results.length} 个插件包、${appliedResult.applied} 个文件；重启 DSHM 后生效。`);
+          }
+          if (appliedResult.failed) warnings.push(`${appliedResult.failed} 个插件文件未能写回，原文件仍在备份包中。`);
+          warnings.push(...prepareWarnings);
+        }
         advance(plan.extras.length, '插件');
       }
       if (attachments) {
