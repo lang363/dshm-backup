@@ -45,7 +45,7 @@ export function apply(ctx, config = {}) {
     const task = createProgress();
     const job = { task, done: false, result: null };
     jobs.set(csrf, job);
-    // 后台执行，立即返回；进度与结果都通过 GET 查询，避免长请求占住连接。
+    // 后台执行，立即返回；进度与结果通过单独查询获取，避免长请求占住连接。
     (async () => {
       try {
         const result = await operation(task, peer.signal);
@@ -75,14 +75,34 @@ export function apply(ctx, config = {}) {
       return send(res, 403, { ok: false, message: '仅本机已登录的 DSHM 所有者可操作。' });
     }
     if (req.method === 'GET') {
-      const j = req.url.includes('action=progress') ? jobs.get(new URL(req.url, authority).searchParams.get('csrf')) : undefined;
-      return send(res, 200, { ok: true, token: token(peer), progress: j ? j.state() : null });
+      const url = new URL(req.url, authority);
+      const job = url.searchParams.get('action') === 'progress' ? jobs.get(url.searchParams.get('csrf')) : undefined;
+      return send(res, 200, {
+        ok: true, token: token(peer),
+        progress: job ? job.task.state() : null,
+        hasJob: Boolean(job),
+        done: job ? job.done : false,
+        result: job && job.done ? job.result : null,
+      });
     }
     if (req.method !== 'POST') return send(res, 405, { ok: false, message: '请求方式不受支持。' });
     if (req.headers.origin !== authority.origin) return send(res, 403, { ok: false, message: '仅接收同源请求。' });
     const csrf = req.headers['x-dshm-mirror-csrf'];
     if (typeof csrf !== 'string' || csrf.length !== 64 || csrf !== token(peer)) {
       return send(res, 403, { ok: false, message: '请求验证已失效，请刷新页面。' });
+    }
+    // 进度查询走 POST（与业务请求同一通道），不受 GET 路径/代理影响。
+    let early;
+    try { early = await readJson(req); } catch { return send(res, 400, { ok: false, message: '请求内容无效。' }); }
+    if (early?.action === 'progress') {
+      const job = jobs.get(csrf);
+      return send(res, 200, {
+        ok: true, token: token(peer),
+        progress: job ? job.task.state() : null,
+        hasJob: Boolean(job),
+        done: job ? job.done : false,
+        result: job && job.done ? job.result : null,
+      });
     }
     if (busy) return send(res, 409, { ok: false, message: '已有任务在运行，请稍后再试。' });
     busy = true;
@@ -96,9 +116,9 @@ export function apply(ctx, config = {}) {
         const received = await receiveArchive({ req, directory, signal: peer.signal });
         return send(res, 201, { ok: true, ...received });
       }
-      const body = await readJson(req);
+      const body = early;
       if (body.action === 'backup') {
-          return send(res, 202, start('backup', csrf, peer, (task, signal) => engine.backup({
+        return send(res, 202, start('backup', csrf, peer, (task, signal) => engine.backup({
           profile: profile(), password: body.password, signal,
           onProgress: (done, total, phase) => {
             const state = task.state();
