@@ -165,10 +165,12 @@ window.__ModuleLoader__.load({
       ['failedSessions', '未能导入的会话'], ['restoredAttachments', '已恢复附件'],
       ['restoredHomeFiles', '已写回配置/数据'], ['updatedHomeFiles', '已按备份覆盖'],
       ['failedHomeFiles', '未能写回的文件'],
+      ['attached', '已挂到工作区'], ['pluginPackages', '已写回插件包'],
+      ['pluginFilesApplied', '已写回插件文件'], ['pluginFilesFailed', '插件写回失败'],
       ['restoredWorkspaceFiles', '已恢复工作区文件'], ['keptWorkspaceFiles', '单独保留的工作区文件'],
       ['keptPlugins', '单独保留的插件包'],
     ];
-    const optionalCounts = new Set(['restoredWorkspaceFiles','restoredHomeFiles','updatedHomeFiles','failedHomeFiles']);
+    const optionalCounts = new Set(['restoredWorkspaceFiles','restoredHomeFiles','updatedHomeFiles','failedHomeFiles','attached','pluginPackages','pluginFilesApplied','pluginFilesFailed']);
     const formatFiles = value => isCount(value) ? `${number.format(value)} 个文件` : '';
     const facts = (...values) => values.filter(Boolean).join(' · ');
 

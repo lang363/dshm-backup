@@ -223,10 +223,18 @@ async function attachToWorkspace(target, id, warnings, signal) {
   try {
     await target.attachSession(id);
     return undefined;
-  } catch (error) {
-    const reason = error?.code ? `${error.code}` : (error?.message ? String(error.message).slice(0, 120) : '未知原因');
+  } catch (first) {
+    // 刚写入的会话索引可能尚未就绪，稍等后重试一次。
+    await new Promise(resolve => setTimeout(resolve, 180));
+    try {
+      await target.attachSession(id);
+      return undefined;
+    } catch (error) {
+      first = error;
+    }
+    const reason = first?.code ? `${first.code}` : (first?.message ? String(first.message).slice(0, 120) : '未知原因');
     warnings.push(`会话 ${id} 未能加入工作区 ${target.path}（${reason}），可在未分组列表查看。`);
-    return error;
+    return first;
   }
 }
 
@@ -413,6 +421,9 @@ export function createReinstallService(options) {
             packages: appliedResult.results.length,
             items: appliedResult.results, warnings: prepareWarnings,
           };
+          summary.pluginPackages = appliedResult.results.length;
+          summary.pluginFilesApplied = appliedResult.applied;
+          summary.pluginFilesFailed = appliedResult.failed;
           if (appliedResult.results.length) {
             warnings.push(`已按原路径写回 ${appliedResult.results.length} 个插件包、${appliedResult.applied} 个文件；重启 DSHM 后生效。`);
           }
