@@ -3,7 +3,6 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/
 import { dirname, join, relative, sep } from 'node:path';
 import { createArchive, restoreArchive } from './archive.mjs';
 import { ensureChildDir, newId } from './backup.mjs';
-import { createProgress } from './progress.mjs';
 
 // 镜像式备份：把 DSH 数据目录整体打包，恢复时整体写回。
 // 目标只有一个——新设备恢复后和旧设备一样（会话、设置、个人数据、插件与依赖）。
@@ -32,7 +31,9 @@ export async function collectMirrorFiles(home, { signal, exclude = [] } = {}) {
     try { names = (await readdir(dir)).sort(); } catch { return; }
     for (const name of names) {
       signal?.throwIfAborted();
-      if (SKIP_DIR.has(name.toLowerCase()) || SKIP_FILE.test(name)) continue;
+      // 只跳过数据根一级的缓存/日志/临时目录；深层同名目录可能是插件自己的数据
+      // （例如 storages/<插件>/cache），不能误删。
+      if ((depth === 0 && SKIP_DIR.has(name.toLowerCase())) || SKIP_FILE.test(name)) continue;
       const source = join(dir, name);
       if (blocked.some(prefix => source === prefix || inside(prefix, source))) continue;
       let stat;
