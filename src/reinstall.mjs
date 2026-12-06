@@ -102,9 +102,7 @@ export async function preparePlugins({archivePaths = [], metadata, directory, fa
       if (!entry || !entry.isFile()) continue;
       const source = entry.path;
       const rel = relative(archiveDir, source);
-      let content;
-      try { content = await readFile(source); } catch { continue; }
-      files.push({relative: rel, content, size: content.length});
+      files.push({relative: rel, source});
     }
     items.push({name, version, path: targetPath, files});
   }
@@ -123,13 +121,8 @@ export async function applyPlugins({items = []}) {
         const parent = dirname(destination);
         await mkdir(parent, {mode: 0o700, recursive: true});
         const temporary = join(parent, `.restore-plugin-${newId('file')}.tmp`);
-        const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-        try {
-          await handle.writeFile(file.content);
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
+        // 逐文件复制：大插件不会再被整包读入内存，避免恢复中途被系统杀掉。
+        await copyFile(file.source, temporary, constants.COPYFILE_EXCL);
         await rename(temporary, destination);
         applied++;
         fileResults.push({relative: file.relative, status: 'applied'});
@@ -427,26 +420,31 @@ export function createReinstallService(options) {
         summary.keptWorkspaceFiles = keptWorkspace.filter(path => path.startsWith('workspaces/')).length;
         summary.keptPlugins = pluginPaths.length;
         if (pluginPaths.length) {
-          // 一次动作完成：直接按原路径写回插件原文件（保留本机修改），最后在结果里汇总。
-          const profileDir = options.getProfileDir?.() ?? join(roots.home, 'profiles', 'ondevice');
-          const {items, warnings: prepareWarnings} = await preparePlugins({
-            archivePaths: pluginPaths, metadata, directory,
-            fallbackRoot: join(profileDir, 'node_modules'),
-          });
-          const appliedResult = await applyPlugins({items});
-          summary.pluginRestore = {
-            applied: appliedResult.applied, failed: appliedResult.failed,
-            packages: appliedResult.results.length,
-            items: appliedResult.results, warnings: prepareWarnings,
-          };
-          summary.pluginPackages = appliedResult.results.length;
-          summary.pluginFilesApplied = appliedResult.applied;
-          summary.pluginFilesFailed = appliedResult.failed;
-          if (appliedResult.results.length) {
-            warnings.push(`已按原路径写回 ${appliedResult.results.length} 个插件包、${appliedResult.applied} 个文件；重启 DSHM 后生效。`);
+          // 插件写回单独隔离：即使某个包写失败，也不影响会话/数据恢复的整体结果。
+          try {
+            // 一次动作完成：直接按原路径写回插件原文件（保留本机修改），最后在结果里汇总。
+            const profileDir = options.getProfileDir?.() ?? join(roots.home, 'profiles', 'ondevice');
+            const {items, warnings: prepareWarnings} = await preparePlugins({
+              archivePaths: pluginPaths, metadata, directory,
+              fallbackRoot: join(profileDir, 'node_modules'),
+            });
+            const appliedResult = await applyPlugins({items});
+            summary.pluginRestore = {
+              applied: appliedResult.applied, failed: appliedResult.failed,
+              packages: appliedResult.results.length,
+              items: appliedResult.results, warnings: prepareWarnings,
+            };
+            summary.pluginPackages = appliedResult.results.length;
+            summary.pluginFilesApplied = appliedResult.applied;
+            summary.pluginFilesFailed = appliedResult.failed;
+            if (appliedResult.results.length) {
+              warnings.push(`已按原路径写回 ${appliedResult.results.length} 个插件包、${appliedResult.applied} 个文件；重启 DSHM 后生效。`);
+            }
+            if (appliedResult.failed) warnings.push(`${appliedResult.failed} 个插件文件未能写回，原文件仍在备份包中。`);
+            warnings.push(...prepareWarnings);
+                      } catch (error) {
+            warnings.push(`插件写回未完成：${error?.code ?? error?.message ?? '未知原因'}`);
           }
-          if (appliedResult.failed) warnings.push(`${appliedResult.failed} 个插件文件未能写回，原文件仍在备份包中。`);
-          warnings.push(...prepareWarnings);
         }
         advance(plan.extras.length, '插件');
       }
