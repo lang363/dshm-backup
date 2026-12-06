@@ -211,6 +211,24 @@ async function hashStable(snap, size, signal) {
   return null;
 }
 
+/** 单次读取兜底：不比对 stat，以本次读到的字节为准（用于后台仍在改写的文件）。 */
+async function readRaw(snap, size, signal) {
+  const handle = await open(snap.path, constants.O_RDONLY | noFollow | noBlock);
+  try {
+    const out = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      checkAbort(signal);
+      const { bytesRead } = await handle.read(out, offset, Math.min(CHUNK_BYTES, size - offset), offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    return out.subarray(0, offset);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writeExact(handle, bytes, signal) {
   for (let offset = 0; offset < bytes.length;) {
     checkAbort(signal);
@@ -513,31 +531,40 @@ export async function createArchive({ target, password, files, metadata = null, 
       await writer.frame(MANIFEST, metadataRecord);
       for (const { snap, path, size } of inputs) {
         checkAbort(signal);
-        const digest = await hashStable(snap, size, signal);
+        let digest = await hashStable(snap, size, signal);
+        let payload;
         if (!digest) {
-          // 源文件在多次重试后仍不一致：跳过该文件，记录路径，不抛错，继续归档其余文件。
-          skipped.push(path);
-          if (typeof onProgress === 'function') {
-            try { onProgress(results.length, inputs.length) } catch { /* 进度回调不得中断备份 */ }
-          }
-          continue;
+          // 源文件在后台持续改写：以单次读取的字节为准，绝不跳过，
+          // 否则清单声明的文件数与实际数据帧不一致，恢复时会判定归档损坏。
+          if (size > 32 * 1024 * 1024) throw changed(snap.path);
+          payload = await readRaw(snap, size, signal);
+          digest = createHash('sha256').update(payload).digest();
         }
+        const recorded = payload ? payload.length : size;
         const pathBytes = Buffer.from(path, 'utf8');
         const fileRecord = Buffer.allocUnsafe(8 + pathBytes.length);
-        fileRecord.writeBigUInt64BE(BigInt(size));
+        fileRecord.writeBigUInt64BE(BigInt(recorded));
         pathBytes.copy(fileRecord, 8);
         await writer.frame(FILE, fileRecord);
-        // 文件已确认稳定，再次读取以写入数据帧（内存占用受限）。
-        await readInput(snap, async (input) => {
-          for (let offset = 0; offset < size;) {
-            const length = Math.min(size - offset, CHUNK_BYTES);
-            const bytes = await readExact(input, length, offset, signal, () => changed(snap.path));
-            await writer.frame(DATA, bytes);
+        if (payload) {
+          for (let offset = 0; offset < payload.length;) {
+            const length = Math.min(payload.length - offset, CHUNK_BYTES);
+            await writer.frame(DATA, payload.subarray(offset, offset + length));
             offset += length;
           }
-        });
+        } else {
+          // 文件已确认稳定，再次读取以写入数据帧（内存占用受限）。
+          await readInput(snap, async (input) => {
+            for (let offset = 0; offset < size;) {
+              const length = Math.min(size - offset, CHUNK_BYTES);
+              const bytes = await readExact(input, length, offset, signal, () => changed(snap.path));
+              await writer.frame(DATA, bytes);
+              offset += length;
+            }
+          });
+        }
         await writer.frame(HASH, digest);
-        results.push({ path, size, sha256: digest.toString('hex') });
+        results.push({ path, size: recorded, sha256: digest.toString('hex') });
         if (typeof onProgress === 'function') {
           try { onProgress(results.length, inputs.length) } catch { /* 进度回调不得中断备份 */ }
         }
