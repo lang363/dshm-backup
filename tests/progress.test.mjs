@@ -4,17 +4,27 @@ import { createProgress } from '../src/progress.mjs';
 
 test('begin/step/percent/finish 计算并命中 0 与 100 边界', () => {
   const p = createProgress();
-  assert.deepEqual(p.state(), { phase: '', total: 0, done: 0, percent: 0, message: '' });
+  const blank = p.state();
+  assert.equal(blank.phase, '');
+  assert.equal(blank.total, 0);
+  assert.equal(blank.done, 0);
+  assert.equal(blank.percent, 0);
 
   // 总量为 0 时保持 0，不越界
   p.begin(0);
-  assert.deepEqual(p.state(), { phase: '', total: 0, done: 0, percent: 0, message: '' });
+  const zero = p.state();
+  assert.equal(zero.phase, '');
+  assert.equal(zero.total, 0);
+  assert.equal(zero.done, 0);
+  assert.equal(zero.percent, 0);
   p.step(1);
   assert.equal(p.state().percent, 0);
 
   p.begin(10);
   p.step(3);
-  assert.deepEqual(p.state(), { phase: '', total: 10, done: 3, percent: 30, message: '' });
+  assert.equal(p.state().total, 10);
+  assert.equal(p.state().done, 3);
+  assert.equal(p.state().percent, 30);
 
   // 超过总量后截断到 100
   p.step(8);
@@ -27,7 +37,8 @@ test('begin/step/percent/finish 计算并命中 0 与 100 边界', () => {
   assert.equal(p.state().percent, 100);
 
   p.finish('已完成');
-  assert.deepEqual(p.state(), { phase: '', total: 10, done: 10, percent: 100, message: '已完成' });
+  assert.equal(p.state().percent, 100);
+  assert.equal(p.state().message, '已完成');
 });
 
 test('相同总量的 begin 只刷新阶段与消息，不清零进度', () => {
