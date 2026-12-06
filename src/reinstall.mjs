@@ -144,7 +144,31 @@ async function canonicalDirectory(path) {
   } catch { /* A path from another device is not a target workspace. */ }
 }
 
-async function workspaceFor(registry, root) {
+function workspaceApi(registry) {
+  for (const name of ['create', 'add', 'register', 'initializeDefault']) {
+    if (typeof registry?.[name] === 'function') return name;
+  }
+  return undefined;
+}
+
+/** 若该目录尚未登记为工作区，则尝试用当前核心提供的方法自动创建工作区。 */
+async function ensureWorkspace(registry, path) {
+  if (!path) return undefined;
+  for (const workspace of registry.list()) {
+    if (await canonicalDirectory(workspace.path) === path) return workspace;
+  }
+  const method = workspaceApi(registry);
+  if (!method) return undefined;
+  for (const arg of [async () => path, path]) {
+    try { await registry[method](arg); } catch { /* 换一种参数再试 */ }
+    for (const workspace of registry.list()) {
+      if (await canonicalDirectory(workspace.path) === path) return workspace;
+    }
+  }
+  return undefined;
+}
+
+async function workspaceFor(registry, root, home) {
   const locations = new Map();
   for (const workspace of registry.list()) {
     const path = await canonicalDirectory(workspace.path);
@@ -152,14 +176,16 @@ async function workspaceFor(registry, root) {
   }
   const claimed = await canonicalDirectory(root);
   let fallback = locations.get(claimed) ?? locations.values().next().value;
-  if (!fallback && claimed) {
-    fallback = await registry.initializeDefault?.(async () => claimed);
-    if (fallback) locations.set(await canonicalDirectory(fallback.path),fallback);
+  if (!fallback) {
+    // 当前设备没有任何可用工作区时，自动创建一个（优先用下载目录，其次数据目录）。
+    const base = claimed ?? await canonicalDirectory(await ensureChildDir(home, join(home, 'workspace')));
+    fallback = await ensureWorkspace(registry, base);
+    if (fallback) locations.set(await canonicalDirectory(fallback.path), fallback);
   }
   if (!fallback || !await canonicalDirectory(fallback.path)) {
-    throw unavailable('请先在当前 DSHM 添加一个可访问的工作区，再恢复历史会话。');
+    throw unavailable('当前设备无法自动创建工作区，恢复未开始。请先在 DSHM 添加一个可访问目录。');
   }
-  return {locations,fallback};
+  return {locations, fallback, registry, ensure: path => ensureWorkspace(registry, path)};
 }
 
 async function equalStored(persistence, artifact, header, signal) {
@@ -245,7 +271,7 @@ export function createReinstallService(options) {
       const extracted = await extractArchive({source,password,target:directory,expectedArchiveId,signal,
         select:[...plan.sessions.map(row => row.path),...plan.attachments,...plan.homeData,...plan.extras]});
       const metadata = extracted.metadata;
-      const workspace = plan.sessions.length ? await workspaceFor(services.registry,roots.download) : null;
+      const workspace = plan.sessions.length ? await workspaceFor(services.registry,roots.download,roots.home) : null;
       const attachments = plan.attachments.length && services.attachments
         ? restoreAttachments?.({paths:plan.attachments,directory,services,signal}) : undefined;
       if (attachments) {
@@ -261,7 +287,13 @@ export function createReinstallService(options) {
           const artifact = await readStoredSession({directory,record,catalog,signal});
           await attachments?.events(artifact.events);
           const original = await canonicalDirectory(artifact.header.cwd);
-          const target = workspace.locations.get(original) ?? workspace.fallback;
+          // 会话优先回到原来的工作区；该目录仍存在但未登记时自动创建工作区，否则用默认工作区。
+          let target = workspace.locations.get(original);
+          if (!target && original) {
+            target = await workspace.ensure(original);
+            if (target) workspace.locations.set(original, target);
+          }
+          target = target ?? workspace.fallback;
           const actual = await canonicalDirectory(target.path);
           if (!actual) throw unavailable('目标工作区已不可用。');
           const header = {...artifact.header,cwd:actual};
