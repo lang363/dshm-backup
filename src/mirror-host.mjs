@@ -45,6 +45,7 @@ export function apply(ctx, config = {}) {
     const task = createProgress();
     const job = { task, done: false, result: null };
     jobs.set(csrf, job);
+    // 后台执行，立即返回；进度与结果都通过 GET 查询，避免长请求占住连接。
     (async () => {
       try {
         const result = await operation(task, peer.signal);
@@ -74,8 +75,7 @@ export function apply(ctx, config = {}) {
       return send(res, 403, { ok: false, message: '仅本机已登录的 DSHM 所有者可操作。' });
     }
     if (req.method === 'GET') {
-      const job = req.url.includes('action=progress')
-        ? jobs.get(new URL(req.url, authority).searchParams.get('csrf')) : undefined;
+      const job = req.url.includes('action=progress') ? jobs.get(new URL(req.url, authority).searchParams.get('csrf')) : undefined;
       return send(res, 200, {
         ok: true, token: token(peer),
         progress: job ? job.task.state() : null,
@@ -90,7 +90,7 @@ export function apply(ctx, config = {}) {
     if (typeof csrf !== 'string' || csrf.length !== 64 || csrf !== token(peer)) {
       return send(res, 403, { ok: false, message: '请求验证已失效，请刷新页面。' });
     }
-    // 上传是二进制流，必须先于 JSON 解析处理，否则会被当成坏 JSON 拒绝。
+    // 上传是二进制流，必须在 JSON 解析之前处理，否则会被当成坏 JSON 拒绝。
     if (req.headers['x-dshm-mirror-upload'] === '1') {
       const length = req.headers['content-length'] ?? '';
       if (!/^\d{1,11}$/u.test(length) || Number(length) > uploadLimit) {
@@ -101,7 +101,7 @@ export function apply(ctx, config = {}) {
       const received = await receiveArchive({ req, directory, signal: peer.signal });
       return send(res, 201, { ok: true, ...received });
     }
-    // 进度查询走 POST（与业务同一通道），不受 GET 路径/代理影响。
+    // 进度查询走 POST（与业务请求同一通道），不受 GET 路径/代理影响。
     let early;
     try { early = await readJson(req); } catch { return send(res, 400, { ok: false, message: '请求内容无效。' }); }
     if (early?.action === 'progress') {
@@ -120,7 +120,7 @@ export function apply(ctx, config = {}) {
       const body = early;
       if (body.action === 'backup') {
         return send(res, 202, start('backup', csrf, peer, (task, signal) => engine.backup({
-          profile: profile(), password: body.password, signal,
+          profile: profile(), password: body.password, signal, webView: body.webView,
           onProgress: (done, total, phase) => {
             const state = task.state();
             if (total > 0 && total !== state.total) task.begin(total, { phase: phase ?? '写入', unit: 'files' });

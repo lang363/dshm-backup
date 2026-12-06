@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { createArchive, restoreArchive } from './archive.mjs';
 import { ensureChildDir, newId } from './backup.mjs';
@@ -20,9 +20,10 @@ function inside(parent, child) {
   const sub = relative(parent, child);
   return sub !== '' && sub !== '..' && !sub.startsWith(`..${sep}`);
 }
+
 export async function collectMirrorFiles(home, { signal, exclude = [] } = {}) {
   const root = await realpath(home);
-  const blocked = [...exclude, join(root, 'backup')].filter(Boolean);
+  const blocked = [...exclude, join(root, 'backup')].filter(Boolean).map(path => path);
   const files = [];
   async function walk(dir, depth) {
     signal?.throwIfAborted();
@@ -48,9 +49,9 @@ export async function collectMirrorFiles(home, { signal, exclude = [] } = {}) {
   return { root, files };
 }
 
-export function mirrorEngine({ resolveOutputRoots, ensureChildDir: ensure = ensureChildDir }) {
+export function mirrorEngine({ resolveHome, resolveOutputRoots, ensureChildDir: ensure = ensureChildDir }) {
   return {
-    async backup({ profile, password, signal, onProgress }) {
+    async backup({ profile, password, signal, onProgress, webView }) {
       const roots = await resolveOutputRoots({ profile });
       if (!roots.download) throw Object.assign(new Error('没有可用的外部下载目录。'), { code: 'ERR_DSHM_MIRROR_NO_TARGET' });
       await ensure(roots.download, roots.backup);
@@ -59,6 +60,13 @@ export function mirrorEngine({ resolveOutputRoots, ensureChildDir: ensure = ensu
       const { root, files } = await collectMirrorFiles(roots.home, { signal });
       if (!files.length) throw new Error('数据目录为空，没有可备份的内容。');
       task.begin(files.length, { phase: '写入', unit: 'files' });
+      // 浏览器站点数据（localStorage）不在数据目录里，由界面随备份一起上传，这里落成包内文件。
+      if (webView && typeof webView === 'object') {
+        const staging = await mkdtemp(join(roots.home, 'backup', 'mirror', '.webview-'));
+        const file = join(staging, 'local-storage.json');
+        await writeFile(file, JSON.stringify(webView), { mode: 0o600 });
+        files.push({ source: file, path: 'webview/local-storage.json' });
+      }
       const name = `${newId('DSHM-mirror')}.dshmbak`;
       const target = join(roots.backup, name);
       let last = 0;
@@ -81,8 +89,12 @@ export function mirrorEngine({ resolveOutputRoots, ensureChildDir: ensure = ensu
       const scratch = await mkdtemp(join(parent, '.restore-'));
       const directory = join(scratch, 'unpacked');
       await restoreArchive({ source, password, target: directory, expectedArchiveId, signal });
+      let webView;
+      try { webView = JSON.parse(await readFile(join(directory, 'webview', 'local-storage.json'), 'utf8')); }
+      catch { webView = undefined; }
       const root = roots.home;
       let copied = 0, skipped = 0, total = 0;
+      // 先数一遍文件总数，进度才有真实分母。
       async function count(dir) {
         const names = await readdir(dir).catch(() => []);
         for (const name of names) {
@@ -94,27 +106,29 @@ export function mirrorEngine({ resolveOutputRoots, ensureChildDir: ensure = ensu
         }
       }
       await count(directory);
-      try { onProgress?.(0, total, '写回'); } catch { /* 忽略 */ }
+      onProgress?.(0, total, '写回');
       async function walk(dir) {
         signal?.throwIfAborted();
         const names = await readdir(dir);
         for (const name of names) {
-          const item = join(dir, name);
-          const stat = await lstat(item);
+          const source2 = join(dir, name);
+          const stat = await lstat(source2);
           if (stat.isSymbolicLink()) { skipped++; continue; }
-          if (stat.isDirectory()) { await walk(item); continue; }
-          const rel = relative(directory, item);
-          if (rel === 'backup' || rel.startsWith(`backup${sep}`)) { skipped++; continue; }
+          if (stat.isDirectory()) { await walk(source2); continue; }
+          const rel = relative(directory, source2);
           const destination = join(root, rel);
+          if (rel === 'backup' || rel.startsWith(`backup${sep}`)) { skipped++; continue; }
           await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-          await copyFile(item, destination);
+          await copyFile(source2, destination, constants.COPYFILE_FICLONE ?? 0);
           copied++;
-          try { onProgress?.(copied, total, '写回'); } catch { /* 忽略 */ }
         }
       }
-      try { await walk(directory); }
-      finally { await rm(scratch, { recursive: true, force: true }); }
-      return { restored: copied, skipped, restart: true };
+      try {
+        await walk(directory);
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+      return { restored: copied, skipped, restart: true, ...(webView ? { webView } : {}) };
     },
   };
 }
