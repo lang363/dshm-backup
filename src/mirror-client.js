@@ -58,11 +58,19 @@ window.__ModuleLoader__.load({
       return data;
     }
 
+    async function progressOf(signal, token) {
+      const response = await fetch(`${endpoint}?action=progress&csrf=${encodeURIComponent(token)}`, {
+        signal, credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
+      });
+      const data = await response.json().catch(() => null);
+      return data?.progress ?? null;
+    }
+
     async function upload(signal, file, token) {
       const response = await fetch(endpoint, {
         method: 'POST', signal, credentials: 'same-origin', cache: 'no-store',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-DSHM-Mirror-CSRF': token,
-          'X-DSHM-Mirror-Upload': '1', 'Content-Length': String(file.size) },
+        headers: { 'Content-Type': 'application/octet-stream', 'X-DSHM-Mirror-CSRF': token, 'X-DSHM-Mirror-Upload': '1',
+          'Content-Length': String(file.size) },
         body: file,
       });
       const data = await response.json().catch(() => null);
@@ -93,8 +101,8 @@ window.__ModuleLoader__.load({
         let alive = true;
         const timer = setInterval(async () => {
           try {
-            const data = await call(controller.signal, null, token);
-            if (alive && data?.progress) setProgress(data.progress);
+            const state = await progressOf(controller.signal, token);
+            if (alive && state) setProgress(state);
           } catch { /* 忽略轮询失败 */ }
         }, 400);
         return () => { alive = false; clearInterval(timer); controller.abort(); };
@@ -111,8 +119,10 @@ window.__ModuleLoader__.load({
           return;
         }
         setPending('backup'); setResult(null); setMessage(null); setProgress(null);
-        try { setResult(await call(undefined, { action: 'backup', password }, token)); }
-        catch (error) { setMessage({ tone: 'err', text: error?.message ?? '备份未完成。' }); }
+        try {
+          const data = await call(undefined, { action: 'backup', password }, token);
+          setResult(data);
+        } catch (error) { setMessage({ tone: 'err', text: error?.message ?? '备份未完成。' }); }
         finally { setPending(null); }
       }
 
@@ -136,8 +146,10 @@ window.__ModuleLoader__.load({
         const password = take(restorePassword);
         if (!password) return;
         setPending('restore'); setResult(null); setMessage(null); setProgress(null);
-        try { setResult(await call(undefined, { action: 'restore', file, password }, token)); }
-        catch (error) { setMessage({ tone: 'err', text: error?.message ?? '恢复未完成。' }); }
+        try {
+          const data = await call(undefined, { action: 'restore', file, password }, token);
+          setResult(data);
+        } catch (error) { setMessage({ tone: 'err', text: error?.message ?? '恢复未完成。' }); }
         finally { setPending(null); }
       }
 
@@ -145,12 +157,12 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'dshmMirror' },
         h('div', { className: 'card' },
-          h('h2', null, '备份与恢复'),
-          h('p', { className: 'note' }, '镜像式备份：会话、附件、设置、个人数据、插件与依赖整体打包。恢复后需要重启 DSHM。')),
+          h('div', null, h('h2', null, '备份与恢复'),
+            h('p', { className: 'note' }, '镜像式备份：整个 DSH 数据目录（会话、附件、设置、个人数据、插件与依赖）。恢复后需重启 DSHM。'))),
 
         h('div', { className: 'card' },
           h('h3', null, '创建备份'),
-          h('p', { className: 'note' }, '口令至少 12 个字符。备份包含登录凭据，请与口令分开保管。'),
+          h('p', { className: 'note' }, '设置独立口令（至少 12 个字符）。备份包含登录凭据，请与口令分开保管。'),
           h('label', { className: 'field' }, '口令',
             h(Input, { ref: newPassword, className: 'input', type: 'password', maxLength: 256, autoComplete: 'new-password', disabled: Boolean(pending) })),
           h('label', { className: 'field' }, '确认口令',
@@ -161,7 +173,7 @@ window.__ModuleLoader__.load({
 
         h('div', { className: 'card' },
           h('h3', null, '从备份恢复'),
-          h('p', { className: 'note' }, '选择你保存的 .dshmbak。恢复会覆盖当前数据目录，完成后必须重启 DSHM。'),
+          h('p', { className: 'note' }, '选择你保存的 .dshmbak，恢复会覆盖当前数据目录，完成后必须重启 DSHM。'),
           h('label', { className: 'field' }, '备份包',
             h('input', { type: 'file', accept: '.dshmbak', className: 'input', disabled: Boolean(pending), onChange: pick })),
           file ? h('label', { className: 'field' }, '口令',
@@ -170,13 +182,15 @@ window.__ModuleLoader__.load({
             h(Button, { variant: 'primary', disabled: Boolean(pending) || !file || !token, onClick: restore }, '恢复'),
             message?.tone === 'ok' ? h('span', { className: 'ok' }, message.text) : null)),
 
-        result ? h('div', { className: 'result', role: 'status' },
-          h('strong', { className: result.ok ? 'ok' : 'err' },
-            result.ok ? (result.restart ? '已恢复，请重启 DSHM' : '备份已创建') : (result.message ?? '未完成')),
-          result.ok && result.files ? h('p', { className: 'note' }, `${number.format(result.files)} 个文件 · ${result.name ?? ''}`) : null,
-          result.ok && result.restored !== undefined
-            ? h('p', { className: 'note' }, `已写回 ${number.format(result.restored)} 个文件，跳过 ${number.format(result.skipped ?? 0)} 个`)
-            : null) : null,
+        result ? h('div', { className: 'overlay', role: 'dialog', 'aria-modal': 'true' },
+          h('div', { className: 'result' },
+            h('strong', { className: result.ok ? 'ok' : 'err' },
+              result.ok ? (result.restart ? '已恢复，请重启 DSHM' : '备份已创建') : (result.message ?? '未完成')),
+            result.ok && result.files ? h('p', { className: 'note' }, `${number.format(result.files)} 个文件 · ${result.name ?? ''}`) : null,
+            result.ok && result.restored !== undefined
+              ? h('p', { className: 'note' }, `已写回 ${number.format(result.restored)} 个文件，跳过 ${number.format(result.skipped ?? 0)} 个`)
+              : null,
+            h('div', { className: 'row' }, h(Button, { variant: 'outline', onClick: () => setResult(null) }, '知道了')))) : null,
 
         pending ? h('div', { className: 'overlay', role: 'dialog', 'aria-modal': 'true' },
           h('div', { className: 'head' },
