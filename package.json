@@ -1,9 +1,9 @@
 {
   "name": "dshm-backup",
-  "version": "1.1.0",
+  "version": "1.0.7",
   "private": true,
   "type": "module",
-  "description": "Encrypted mirror backup of the DSH data directory and webview storage",
+  "description": "Encrypted mirror backup of the DSH data directory with full restore",
   "exports": {
     ".": "./src/mirror-host.mjs",
     "./archive": "./src/archive.mjs",
