@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
       .dshmMirror .track>i{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-state-business-primary);
         transition:width .25s ease}
       .dshmMirror .foot{display:flex;gap:12px;font-size:11px;color:var(--dsw-alias-label-secondary)}
-      .dshmMirror .result{display:grid;gap:10px;padding:16px;border-radius:14px;background:var(--dsw-alias-bg-layer-2)}
+      .dshmMirror .result{display:grid;gap:10px;padding:16px;border-radius:var(--rr,14px);background:var(--dsw-alias-bg-layer-2)}
       .dshmMirror .ok{color:var(--dsw-alias-state-success-primary)}
       .dshmMirror .err{color:var(--dsw-alias-state-error-primary)}
       @media(pointer:coarse){.dshmMirror :is(.input,button){min-height:44px}}
@@ -63,7 +63,7 @@ window.__ModuleLoader__.load({
         signal, credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
       });
       const data = await response.json().catch(() => null);
-      return data?.progress ?? null;
+      return data ?? null;
     }
 
     async function upload(signal, file, token) {
@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
     }
 
     function MirrorSettings() {
-      useId();
+      const id = useId();
       const newPassword = useRef(null);
       const confirmPassword = useRef(null);
       const restorePassword = useRef(null);
@@ -95,20 +95,25 @@ window.__ModuleLoader__.load({
         return () => controller.abort();
       }, []);
 
-      useEffect(() => {
-        if (!pending || !token) return undefined;
-        const controller = new AbortController();
-        let alive = true;
-        const timer = setInterval(async () => {
-          try {
-            const state = await progressOf(controller.signal, token);
-            if (alive && state) setProgress(state);
-          } catch { /* 忽略轮询失败 */ }
-        }, 400);
-        return () => { alive = false; clearInterval(timer); controller.abort(); };
-      }, [pending, token]);
+
 
       const take = ref => { const node = ref.current; if (!node) return ''; const value = node.value; node.value = ''; return value; };
+
+      async function runJob(zone, body) {
+        setPending(zone); setResult(null); setMessage(null); setProgress(null);
+        try {
+          const accepted = await call(undefined, body, token);
+          if (!accepted?.jobId) { setResult(accepted ?? { ok: false, message: '未开始。' }); return; }
+          for (;;) {
+            await new Promise(resolve => setTimeout(resolve, 300));
+            const state = await progressOf(undefined, token);
+            if (state?.progress) setProgress(state.progress);
+            if (state?.done) { setResult(state.result ?? { ok: false, message: '未完成。' }); break; }
+          }
+        } catch (error) {
+          setMessage({ tone: 'err', text: error?.message ?? '操作未完成。' });
+        } finally { setPending(null); }
+      }
 
       async function backup() {
         if (pending) return;
@@ -118,12 +123,7 @@ window.__ModuleLoader__.load({
           setMessage({ tone: 'err', text: '口令至少 12 个字符，且两次一致。' });
           return;
         }
-        setPending('backup'); setResult(null); setMessage(null); setProgress(null);
-        try {
-          const data = await call(undefined, { action: 'backup', password }, token);
-          setResult(data);
-        } catch (error) { setMessage({ tone: 'err', text: error?.message ?? '备份未完成。' }); }
-        finally { setPending(null); }
+        await runJob('backup', { action: 'backup', password });
       }
 
       async function pick(event) {
@@ -145,12 +145,7 @@ window.__ModuleLoader__.load({
         if (pending || !file) return;
         const password = take(restorePassword);
         if (!password) return;
-        setPending('restore'); setResult(null); setMessage(null); setProgress(null);
-        try {
-          const data = await call(undefined, { action: 'restore', file, password }, token);
-          setResult(data);
-        } catch (error) { setMessage({ tone: 'err', text: error?.message ?? '恢复未完成。' }); }
-        finally { setPending(null); }
+        await runJob('restore', { action: 'restore', file, password });
       }
 
       const pct = progress ? progress.percent : 0;
