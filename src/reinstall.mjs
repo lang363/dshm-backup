@@ -56,24 +56,40 @@ function safeRelative(path) {
  * archivePaths：归档中 plugins/ 下的相对路径；metadata.packages 提供 name/version/archiveRoot/sourceRoot；
  * directory：restoreArchive 解压后的暂存目录，其下按 archiveRoot 存放了各包文件。
  * 若 sourceRoot 不存在或不是目录，则跳过该包并记入 warnings。 */
-export async function preparePlugins({archivePaths = [], metadata, directory}) {
+export async function preparePlugins({archivePaths = [], metadata, directory, fallbackRoot}) {
   const items = [];
   const warnings = [];
   const packages = Array.isArray(metadata?.packages) ? metadata.packages : [];
   const wanted = new Set(archivePaths.filter(path => typeof path === 'string' && path.startsWith('plugins/')));
   for (const pkg of packages) {
     const {name, version, archiveRoot, sourceRoot} = pkg;
-    if (!name || !archiveRoot || !sourceRoot) continue;
+    if (!name || !archiveRoot) continue;
     // 仅处理本次归档中确实存在的插件包
     if (!wanted.has(`${archiveRoot}/package.json`) && !archivePaths.some(path => path.startsWith(`${archiveRoot}/`))) continue;
-    let stat;
-    try { stat = await lstat(sourceRoot); } catch {
-      warnings.push(`插件 ${name}@${version} 的原路径 ${sourceRoot} 不存在，已跳过`);
-      continue;
+    // 优先写回原路径；原路径不存在时，落到当前 profile 的插件目录，
+    // 这样重启后仍会被加载（profile 的依赖清单随用户数据一起恢复）。
+    let targetPath = typeof sourceRoot === 'string' ? sourceRoot : '';
+    let usable = false;
+    if (targetPath) {
+      try {
+        const stat = await lstat(targetPath);
+        usable = stat.isDirectory() && !stat.isSymbolicLink();
+      } catch { usable = false; }
     }
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      warnings.push(`插件 ${name}@${version} 的原路径 ${sourceRoot} 不是可写目录，已跳过`);
-      continue;
+    if (!usable) {
+      if (!fallbackRoot) {
+        warnings.push(`插件 ${name}@${version} 的原路径 ${sourceRoot ?? '(未记录)'} 不存在，且没有可用的 profile 目录，已跳过`);
+        continue;
+      }
+      targetPath = join(fallbackRoot, name);
+      try {
+        await mkdir(targetPath, {recursive: true, mode: 0o700});
+        usable = true;
+        warnings.push(`插件 ${name}@${version} 原路径不存在，已改写到 ${targetPath}`);
+      } catch {
+        warnings.push(`插件 ${name}@${version} 无法创建目录 ${targetPath}，已跳过`);
+        continue;
+      }
     }
     const archiveDir = join(directory, archiveRoot);
     let entries;
@@ -90,7 +106,7 @@ export async function preparePlugins({archivePaths = [], metadata, directory}) {
       try { content = await readFile(source); } catch { continue; }
       files.push({relative: rel, content, size: content.length});
     }
-    items.push({name, version, path: sourceRoot, files});
+    items.push({name, version, path: targetPath, files});
   }
   return {items, warnings};
 }
@@ -412,8 +428,10 @@ export function createReinstallService(options) {
         summary.keptPlugins = pluginPaths.length;
         if (pluginPaths.length) {
           // 一次动作完成：直接按原路径写回插件原文件（保留本机修改），最后在结果里汇总。
+          const profileDir = options.getProfileDir?.() ?? join(roots.home, 'profiles', 'ondevice');
           const {items, warnings: prepareWarnings} = await preparePlugins({
             archivePaths: pluginPaths, metadata, directory,
+            fallbackRoot: join(profileDir, 'node_modules'),
           });
           const appliedResult = await applyPlugins({items});
           summary.pluginRestore = {
