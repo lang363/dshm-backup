@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { collectHome } from './sources.mjs';
+import { collectDshHomeRemainder } from './home-sweep.mjs';
 import { collectPlugins } from './plugins.mjs';
 import { collectExtra } from './extra.mjs';
 
@@ -103,21 +104,50 @@ async function detectPlugins({ctx, profile, configured, signal}) {
   return {roots: [...roots], unresolved, available: Boolean(packages && typeof ctx.loader?.entries === 'function')};
 }
 
+// 核心安装目录下的包是 DSHM 内置插件，只备份用户安装或本地改过的插件。
+async function coreInstallRoots(profile) {
+  const roots = []
+  const anchorRoot = profile?.installAnchor && nodeModulesAncestor(profile.installAnchor)
+  const profileModules = profile?.dir && join(profile.dir, 'node_modules')
+  for (const candidate of [anchorRoot, profileModules]) {
+    if (!candidate) continue
+    try {
+      const canonical = await realpath(candidate)
+      if (canonical !== candidate) continue
+      if (!(await lstat(canonical)).isDirectory()) continue
+      if (candidate !== anchorRoot && (!anchorRoot || !isWithin(anchorRoot, candidate))) continue
+      roots.push(canonical)
+    } catch {
+      // 核心安装不可用时不纳入内置插件排除范围
+    }
+  }
+  return roots
+}
+
 export async function collectBackup({home, ctx, profile, pluginRoots = [], workspaceRoots = [], reviewedFiles = [], preferences, signal}) {
   const enabled = key => preferences?.[key] !== false;
   const excluded = category => ({category, status:'excluded', reason:'已在备份设置中关闭，此次不扫描'});
   const discovered = enabled('plugins') ? await detectPlugins({ctx, profile, configured: pluginRoots, signal}) : null;
   const canonicalHome = await realpath(home);
+  const coreRoots = await coreInstallRoots(profile);
   // A workspace may not contain the live DSH tree, including its credentials and staging.
   const wantedRoots = enabled('workspaceFiles') ? workspaceRoots : [];
   const blockedRoots = wantedRoots.filter(root => root === canonicalHome || isWithin(root, canonicalHome) || isWithin(canonicalHome, root));
   const [user, plugins, extra] = await Promise.all([
     collectHome({home:canonicalHome, preferences, signal}),
-    discovered ? collectPlugins({home:canonicalHome, pluginRoots:discovered.roots, signal})
+    discovered ? collectPlugins({home:canonicalHome, pluginRoots:discovered.roots, coreRoots, signal})
       : {files:[], packages:[], report:[excluded('plugins')]},
     collectExtra({workspaceRoots:wantedRoots.filter(root => !blockedRoots.includes(root)),
       reviewedFiles:enabled('reviewedFiles') ? reviewedFiles : [], signal}),
   ]);
+  // Everything else under the DSH data root, so a reinstall can be restored
+  // close to its previous state rather than only chats and attachments.
+  // schedule/workspace have their own preference switches: a disabled category
+  // must not reappear through the generic sweep.
+  const remainder = await collectDshHomeRemainder({home:canonicalHome, signal});
+  remainder.files = remainder.files.filter(file => (
+    (enabled('schedule') || file.path !== 'home/storages/schedule.json') &&
+    (enabled('workspace') || file.path !== 'home/storages/workspace.json')));
   const extraReport = [...extra.report];
   for (const category of ['workspaceFiles','reviewedFiles']) {
     if (!enabled(category)) extraReport.push(excluded(category));
@@ -125,15 +155,25 @@ export async function collectBackup({home, ctx, profile, pluginRoots = [], works
       extraReport.push({category, status:'missing', reason:'没有配置可归档的授权路径'});
     }
   }
-  const covered = new Set(extraReport.map(row => row.category));
-  const report = [...user.report.filter(row => !covered.has(row.category)), ...plugins.report, ...extraReport];
+  const covered = new Set([...extraReport.map(row => row.category), 'config', 'skills', 'presets']);
+  const report = [...user.report.filter(row => !covered.has(row.category)), ...plugins.report,
+    ...remainder.report, ...extraReport];
   if (blockedRoots.length) report.push({category:'workspaceFiles', status:'partial', reason:'已拒绝包含或位于活动 DSH 数据目录内的工作区。'});
   if (discovered && (!discovered.available || discovered.unresolved > 0)) {
     report.push({category:'pluginRuntime', status:'partial', reason: discovered.available
       ? `${discovered.unresolved} 条运行项未定位到可备份的插件包。`
       : '没有可用的运行时插件目录，只扫描已知安装目录和明确指定的包。'});
   }
-  return {files: [...user.files, ...plugins.files, ...extra.files], report, packages: plugins.packages};
+  // Deduplicate by archive path: the strict session/attachment trees and the
+  // full-home sweep can both see the same file. First writer wins.
+  const seen = new Set();
+  const files = [];
+  for (const file of [...user.files, ...remainder.files, ...plugins.files, ...extra.files]) {
+    if (seen.has(file.path)) continue;
+    seen.add(file.path);
+    files.push(file);
+  }
+  return {files, report, packages: plugins.packages};
 }
 
 export function buildMetadata(plan) {
