@@ -168,7 +168,23 @@ async function ensureWorkspace(registry, path) {
   return undefined;
 }
 
-async function workspaceFor(registry, root, home) {
+/** 原工作区目录已不存在时，尝试在允许的根目录下重建；越界或不可写则返回 undefined。 */
+async function recreateDirectory(path, roots) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return undefined;
+  const bases = [roots?.home, roots?.download].filter(value => typeof value === 'string' && isAbsolute(value));
+  const inside = bases.some(base => path === base || path.startsWith(base.endsWith('/') ? base : base + '/'));
+  if (!inside) return undefined;
+  try {
+    await mkdir(path, {recursive: true, mode: 0o700});
+    const resolved = await realpath(path);
+    const stat = await lstat(resolved);
+    return stat.isDirectory() ? resolved : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function workspaceFor(registry, root, home, roots) {
   const locations = new Map();
   for (const workspace of registry.list()) {
     const path = await canonicalDirectory(workspace.path);
@@ -185,7 +201,20 @@ async function workspaceFor(registry, root, home) {
   if (!fallback || !await canonicalDirectory(fallback.path)) {
     throw unavailable('当前设备无法自动创建工作区，恢复未开始。请先在 DSHM 添加一个可访问目录。');
   }
-  return {locations, fallback, registry, ensure: path => ensureWorkspace(registry, path)};
+  return {locations, fallback, registry, ensure: path => ensureWorkspace(registry, path), recreate: path => recreateDirectory(path, roots)};
+}
+
+/** 把会话挂到工作区；失败时把原因记录成可读提示，而不是静默计数。 */
+async function attachToWorkspace(target, id, warnings, signal) {
+  signal?.throwIfAborted();
+  try {
+    await target.attachSession(id);
+    return undefined;
+  } catch (error) {
+    const reason = error?.code ? `${error.code}` : (error?.message ? String(error.message).slice(0, 120) : '未知原因');
+    warnings.push(`会话 ${id} 未能加入工作区 ${target.path}（${reason}），可在未分组列表查看。`);
+    return error;
+  }
 }
 
 async function equalStored(persistence, artifact, header, signal) {
@@ -261,7 +290,7 @@ export function createReinstallService(options) {
     const directory = join(scratch,'verified');
     const warnings = [];
     const summary = {restoredSessions:0,existingSessions:0,failedSessions:plan.unsupported,restoredAttachments:0,
-      restoredHomeFiles:0,updatedHomeFiles:0,failedHomeFiles:0,keptPlugins:0,keptWorkspaceFiles:0,pluginRestore:{items:[],warnings:[]},warnings};
+      restoredHomeFiles:0,updatedHomeFiles:0,failedHomeFiles:0,keptPlugins:0,keptWorkspaceFiles:0,attached:0,pluginRestore:{items:[],warnings:[]},warnings};
     let movedCwd = 0, attachFailed = 0, nonRoot = 0, started = false;
     let progressDone = 0;
     const total = plan.sessions.length + plan.attachments.length + plan.homeData.length + plan.extras.length;
@@ -290,7 +319,9 @@ export function createReinstallService(options) {
           // 会话优先回到原来的工作区；该目录仍存在但未登记时自动创建工作区，否则用默认工作区。
           let target = workspace.locations.get(original);
           if (!target && original) {
-            target = await workspace.ensure(original);
+            // 原目录被删除时，在允许的根目录下重建它，再登记为工作区。
+            const recreated = await workspace.recreate(original);
+            target = await workspace.ensure(recreated ?? original);
             if (target) workspace.locations.set(original, target);
           }
           target = target ?? workspace.fallback;
@@ -300,9 +331,9 @@ export function createReinstallService(options) {
           const {persistence,projectionCache} = services;
           if (await persistence.stat(header.id,{signal})) {
             summary.existingSessions++;
-            // A prior successful write may have been interrupted before attachment.
-            if (!header.origin && await equalStored(persistence,artifact,header,signal)) {
-              try { await target.attachSession(header.id); } catch { attachFailed++; }
+            // 上次可能写入成功但没挂上：内容一致时补挂（含子会话）。
+            if (await equalStored(persistence,artifact,header,signal)) {
+              if (await attachToWorkspace(target, header.id, warnings, signal)) attachFailed++;
             }
             continue;
           }
@@ -317,7 +348,9 @@ export function createReinstallService(options) {
           summary.restoredSessions++;
           if (artifact.header.cwd !== actual) movedCwd++;
           if (header.origin) nonRoot++;
-          else try { await target.attachSession(header.id); } catch { attachFailed++; }
+          // 根会话与子会话都要挂到工作区，否则子会话会落在未分组。
+          if (await attachToWorkspace(target, header.id, warnings, signal)) attachFailed++;
+          else summary.attached++;
           try { projectionCache?.coldSnapshot(header,artifact.inheritedEventCount,artifact.events); } catch { /* The history itself is already durable. */ }
         } catch (error) {
           signal?.throwIfAborted();

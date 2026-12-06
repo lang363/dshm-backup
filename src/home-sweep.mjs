@@ -19,6 +19,9 @@ const PRIVATE = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$)|\.ssh$|\.gnupg$|\.aws$
 const VOLATILE = /(?:\.lock$|\.tmp$|\.sock$|\.pid$|heartbeat|projection|-wal$|-shm$|-journal$|^\.DS_Store$|^Thumbs\.db$|~$)/iu
 const PORTABLE = /^[^\\/:*?"<>|\u0000-\u001f\u007f]+(?![\s\S])/u
 const DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu
+// 依赖树与构建产物在任何层级都不进入备份：profile 的 node_modules 常有数万文件，
+// 既让备份极慢，也让包体膨胀，而插件本体另有 plugins/ 归档。
+const SKIP_ANYWHERE = new Set(['node_modules', '.pnpm', '.pnpm-store', 'dist', 'build'])
 const MAX_FILES = 100_000
 const MAX_FILE_BYTES = 512 * 1024 * 1024
 const MAX_DEPTH = 24
@@ -51,6 +54,7 @@ export async function collectDshHomeRemainder({ home, signal } = {}) {
     for (const name of names) {
       abort()
       if (!portable(name) || PRIVATE.test(name) || VOLATILE.test(name)) { skipped++; continue }
+      if (SKIP_ANYWHERE.has(name.toLowerCase())) { skipped++; continue }
       if (parts.length === 0 && SKIP_TOP.has(name.toLowerCase())) continue
       const source = join(dir, name)
       let stat
