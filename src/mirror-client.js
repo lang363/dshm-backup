@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
       .dshmMirror .track>i{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-state-business-primary);
         transition:width .25s ease}
       .dshmMirror .foot{display:flex;gap:12px;font-size:11px;color:var(--dsw-alias-label-secondary)}
-      .dshmMirror .result{display:grid;gap:10px;padding:16px;border-radius:var(--rr,14px);background:var(--dsw-alias-bg-layer-2)}
+      .dshmMirror .result{display:grid;gap:10px;padding:16px;border-radius:14px;background:var(--dsw-alias-bg-layer-2)}
       .dshmMirror .ok{color:var(--dsw-alias-state-success-primary)}
       .dshmMirror .err{color:var(--dsw-alias-state-error-primary)}
       @media(pointer:coarse){.dshmMirror :is(.input,button){min-height:44px}}
@@ -59,8 +59,10 @@ window.__ModuleLoader__.load({
     }
 
     async function progressOf(signal, token) {
-      const response = await fetch(`${endpoint}?action=progress&csrf=${encodeURIComponent(token)}`, {
-        signal, credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
+      const response = await fetch(endpoint, {
+        method: 'POST', signal, credentials: 'same-origin', cache: 'no-store',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-DSHM-Mirror-CSRF': token },
+        body: JSON.stringify({ action: 'progress' }),
       });
       const data = await response.json().catch(() => null);
       return data ?? null;
@@ -78,7 +80,7 @@ window.__ModuleLoader__.load({
     }
 
     function MirrorSettings() {
-      const id = useId();
+      useId();
       const newPassword = useRef(null);
       const confirmPassword = useRef(null);
       const restorePassword = useRef(null);
@@ -95,8 +97,6 @@ window.__ModuleLoader__.load({
         call(controller.signal).then(data => { if (data?.ok && typeof data.token === 'string') setToken(data.token); }).catch(() => {});
         return () => controller.abort();
       }, []);
-
-
 
       const take = ref => { const node = ref.current; if (!node) return ''; const value = node.value; node.value = ''; return value; };
 
