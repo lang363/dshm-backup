@@ -519,6 +519,8 @@ export async function createArchive({ target, password, files, metadata = null, 
   const skipped = [];
   let stage;
   let archiveId;
+  let doneBytes = 0;
+  const totalBytes = total;
   try {
     await verifyParent(location);
     stage = await ownFile(join(location.parent, `.dshm-backup-${randomBytes(16).toString('hex')}.tmp`));
@@ -565,8 +567,9 @@ export async function createArchive({ target, password, files, metadata = null, 
         }
         await writer.frame(HASH, digest);
         results.push({ path, size: recorded, sha256: digest.toString('hex') });
+        doneBytes += recorded;
         if (typeof onProgress === 'function') {
-          try { onProgress(results.length, inputs.length) } catch { /* 进度回调不得中断备份 */ }
+          try { onProgress(doneBytes, totalBytes) } catch { /* 进度回调不得中断备份 */ }
         }
       }
       archiveId = await writer.finish();

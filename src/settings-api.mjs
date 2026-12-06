@@ -449,12 +449,16 @@ export function createBackupSettingsHandler({getOrigin, getProfile, collect, flu
         await ensureChildDir(roots.download, roots.backup);
         const name = newId('DSHM') + extension;
         const task = createProgress();
-        task.begin(plan.files.length, {phase: 'backup', message: '正在写入加密备份…'});
+        task.begin(plan.files.length, {phase: 'backup', message: '正在写入加密备份…', unit: 'files'});
         progressByCsrf.set(csrf, task);
         let last = 0;
         const archive = await engine.createArchive({target:join(roots.backup, name), password, files:plan.files,
           metadata:buildMetadata(plan), signal,
-          onProgress: (done, total) => { task.step(done - last); last = done }});
+          onProgress: (done, total) => {
+            // 归档按字节回报；总量变化时切到字节模式，百分比才是真实进度。
+            if (total > 0 && total !== task.state().total) task.begin(total, {phase: '写入', message: '正在写入加密备份…', unit: 'bytes'});
+            task.set(done); last = done;
+          }});
         task.finish('备份完成');
         progressByCsrf.set(csrf, {state: task.state(), expires: Date.now() + progressLifetime});
         send(res, 201, {ok:true, name, directory:roots.backup, files:archive.files.length, report:previewReport(plan.report)});

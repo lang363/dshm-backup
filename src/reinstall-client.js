@@ -21,34 +21,53 @@ window.__ModuleLoader__.load({
       ['missing', ['未发现', 'quiet']], ['excluded', ['不包含', 'neutral']], ['skipped', ['已跳过', 'warning']],
     ]);
     const css = `
-      .dshmReinstall{min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px;overflow-wrap:anywhere}
+      .dshmReinstall{--db-gap:12px;--db-radius:12px;min-width:0;max-width:720px;color:var(--dsw-alias-label-primary);
+        font-size:13px;line-height:1.5;overflow-wrap:anywhere}
       .dshmReinstall :is(h2,h3,p,ul,dl,dd){margin:0}
-      .dshmReinstall h2{font-size:16px;line-height:24px;font-weight:600}
-      .dshmReinstall h3{font-size:14px;line-height:22px;font-weight:600}
-      .dshmReinstall .db-group{display:grid;gap:12px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}
-      .dshmReinstall .db-group:first-child{padding-top:0}
-      .dshmReinstall .db-group:last-child{border-bottom:0}
-      .dshmReinstall .db-form,.dshmReinstall .db-box{display:grid;gap:10px;min-width:0}
-      .dshmReinstall .db-copy,.dshmReinstall .db-label{display:grid;gap:3px;min-width:0}
-      .dshmReinstall .db-box{padding:12px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-2)}
-      .dshmReinstall .db-note{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
-      .dshmReinstall .db-path{color:var(--dsw-alias-label-primary);user-select:text}
-      .dshmReinstall .db-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
-      .dshmReinstall .db-actions>*{min-width:0;max-width:100%;white-space:normal;text-align:left}
-      .dshmReinstall .db-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:10px}
-      .dshmReinstall .db-input,.dshmReinstall .db-select{box-sizing:border-box;width:100%;min-width:0;max-width:100%;min-height:34px}
-      .dshmReinstall .db-select{font:inherit;text-overflow:ellipsis;padding:4px 8px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
-      .dshmReinstall :is(.db-select,summary):focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
-      .dshmReinstall .db-report{display:grid;gap:6px;list-style:none;padding:0}
-      .dshmReinstall .db-report li{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 8px}
-      .dshmReinstall .db-report .db-note{flex-basis:100%}
-      .dshmReinstall .db-counts{display:grid;gap:4px}
-      .dshmReinstall .db-counts div{display:flex;justify-content:space-between;gap:10px}
-      .dshmReinstall .db-counts dd{font-variant-numeric:tabular-nums}
-      .dshmReinstall summary{cursor:pointer;width:fit-content;max-width:100%;color:var(--dsw-alias-label-secondary)}
-      .dshmReinstall details[open]>summary{margin-bottom:8px}
+      .dshmReinstall h2{font-size:16px;line-height:1.35;font-weight:600}
+      .dshmReinstall h3{font-size:15px;line-height:1.35;font-weight:600}
+      .dshmReinstall .db-card{display:grid;gap:var(--db-gap);padding:16px;border:.5px solid var(--dsw-alias-border-l2);
+        border-radius:var(--db-radius);background:var(--dsw-alias-bg-layer-1);margin-block-end:var(--db-gap)}
+      .dshmReinstall .db-section{display:grid;gap:12px;padding:16px;border-radius:var(--db-radius);
+        background:var(--dsw-alias-bg-layer-2)}
+      .dshmReinstall .db-copy{display:grid;gap:4px;min-width:0}
+      .dshmReinstall .db-note{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5}
+      .dshmReinstall .db-path{color:var(--dsw-alias-label-primary);user-select:text;font-size:12px}
+      .dshmReinstall .db-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+      .dshmReinstall .db-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+      .dshmReinstall .db-actions button{min-height:34px;padding:0 14px;border-radius:8px}
+      .dshmReinstall .db-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:12px}
+      .dshmReinstall .db-input,.dshmReinstall .db-select{box-sizing:border-box;width:100%;min-width:0;min-height:36px;
+        padding:6px 10px;font:inherit;border-radius:8px;border:.5px solid var(--dsw-alias-border-l4);
+        background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
+      .dshmReinstall .db-label{display:grid;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+      .dshmReinstall :is(.db-input,.db-select,summary):focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
+      .dshmReinstall .db-progress{display:grid;gap:8px;padding:14px 16px;border-radius:var(--db-radius);
+        background:var(--dsw-alias-bg-layer-2)}
+      .dshmReinstall .db-progress-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+      .dshmReinstall .db-progress-phase{font-weight:600;font-size:13px}
+      .dshmReinstall .db-progress-pct{font-variant-numeric:tabular-nums;font-weight:600;color:var(--dsw-alias-state-business-primary)}
+      .dshmReinstall .db-track{position:relative;height:6px;border-radius:999px;overflow:hidden;background:var(--dsw-alias-border-l2)}
+      .dshmReinstall .db-track>i{position:absolute;inset-block:0;inset-inline-start:0;border-radius:999px;
+        background:var(--dsw-alias-state-business-primary);transition:width .2s ease}
+      .dshmReinstall .db-progress-foot{display:flex;gap:8px;flex-wrap:wrap;color:var(--dsw-alias-label-secondary);font-size:12px;
+        font-variant-numeric:tabular-nums}
+      .dshmReinstall .db-result{display:grid;gap:12px;padding:16px;border-radius:var(--db-radius);background:var(--dsw-alias-bg-layer-2)}
+      .dshmReinstall .db-result-head{display:flex;align-items:center;gap:8px;font-weight:600}
+      .dshmReinstall .db-dot{width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-state-success-primary);flex:none}
+      .dshmReinstall .db-dot.warn{background:var(--dsw-alias-state-warning-primary)}
+      .dshmReinstall .db-dot.fail{background:var(--dsw-alias-state-error-primary)}
+      .dshmReinstall .db-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:10px 16px}
+      .dshmReinstall .db-counts div{display:grid;gap:2px}
+      .dshmReinstall .db-counts dt{font-size:12px;color:var(--dsw-alias-label-secondary)}
+      .dshmReinstall .db-counts dd{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+      .dshmReinstall .db-report{display:grid;gap:6px;list-style:none;padding:0;font-size:12px}
+      .dshmReinstall .db-report li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
+      .dshmReinstall summary{cursor:pointer;color:var(--dsw-alias-label-secondary);font-size:12px;width:fit-content;max-width:100%}
+      .dshmReinstall details[open]>summary{margin-block-end:8px}
       .dshmReinstall .db-error{color:var(--dsw-alias-state-error-primary)}
-      @media(pointer:coarse){.dshmReinstall :is(.db-select,.db-input){font-size:16px}.dshmReinstall .db-actions button,.dshmReinstall .db-select{min-height:40px}}
+      @media(pointer:coarse){.dshmReinstall :is(.db-select,.db-input){font-size:16px}
+        .dshmReinstall .db-actions button,.dshmReinstall .db-select{min-height:42px}}
     `;
 
     class RequestError extends Error {
@@ -133,6 +152,20 @@ window.__ModuleLoader__.load({
       return Number.isFinite(time) ? date.format(time) : '';
     }
 
+    function speedText(speed, unit) {
+      if (!isCount(speed) || speed <= 0) return '';
+      return unit === 'bytes' ? `${sizeText(speed)}/s` : `${number.format(speed)} 项/s`;
+    }
+
+    function timeText(ms) {
+      if (!isCount(ms) || ms <= 0) return '';
+      const seconds = Math.round(ms / 1000);
+      if (seconds < 60) return `${seconds} 秒`;
+      const minutes = Math.floor(seconds / 60);
+      if (minutes < 60) return `${minutes} 分 ${seconds % 60} 秒`;
+      return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`;
+    }
+
     function parseStatus(value) {
       if (!nonempty(value.csrf) || !nonempty(value.directory) || !Array.isArray(value.archives) ||
         typeof value.canRestore !== 'boolean' || typeof value.externalBackup !== 'boolean') {
@@ -197,8 +230,11 @@ window.__ModuleLoader__.load({
         : kept ? '已单独保留文件，未恢复数据到当前 DSHM'
           : summary.failedSessions > 0 ? '未能恢复数据到当前 DSHM'
             : summary.existingSessions > 0 ? '已有会话未覆盖，没有新增恢复数据' : '没有新增恢复数据';
-      return h('div', { className: 'db-box', role: 'status' },
-        h('div', { className: 'db-copy' }, h('strong', null, title), h(Note, null, h(Path, null, file))),
+      const tone = summary.failedSessions > 0 || summary.failedHomeFiles > 0 ? 'fail' : needsAttention ? 'warn' : '';
+      return h('div', { className: 'db-result', role: 'status' },
+        h('div', { className: 'db-copy' },
+          h('div', { className: 'db-result-head' }, h('span', { className: `db-dot${tone ? ` ${tone}` : ''}` }), h('strong', null, title)),
+          h(Note, null, h(Path, null, file))),
         h('dl', { className: 'db-counts' }, ...countFields.filter(([key]) => summary[key] !== undefined).map(([key, label]) =>
           h('div', { key }, h('dt', null, label), h('dd', null, number.format(summary[key]))))),
         summary.existingSessions ? h(Note, null, '发生冲突的已有会话已跳过，当前会话未被替换。') : null,
@@ -452,12 +488,17 @@ window.__ModuleLoader__.load({
             h(Note, null, '卸载前创建加密备份：备份 DSHM 数据目录内的会话、附件、配置与数据文件，以及可定位的插件与工作区文件。重装后恢复会尽量还原到备份时的状态。')),
           status ? h(Note, null, '备份包目录：', h(Path, null, status.directory)) : null,
           showFeedback('status'),
-          pending && h('div', { className: 'db-box', role: 'status' },
-            h('div', { className: 'db-copy' },
-              h('strong', null, progress ? progress.message : pending.text),
-              progress && h('span', null, ` · ${number.format(progress.percent)}%`),
-              progress && nonempty(progress.phase) && h('span', null, ` · ${progress.phase}`),
-              progress && h('progress', { value: progress.percent, max: 100 }))),
+          pending && h('div', { className: 'db-progress', role: 'status' },
+            h('div', { className: 'db-progress-head' },
+              h('span', { className: 'db-progress-phase' }, (progress && nonempty(progress.phase) ? progress.phase : '') || pending.text),
+              h('span', { className: 'db-progress-pct' }, `${number.format(progress ? progress.percent : 0)}%`)),
+            h('div', { className: 'db-track' },
+              h('i', { style: { width: `${Math.max(1, Math.min(100, progress ? progress.percent : 0))}%` } })),
+            progress && progress.total ? h('div', { className: 'db-progress-foot' },
+              h('span', null, `${number.format(progress.done)} / ${number.format(progress.total)}${progress.unit === 'bytes' ? ' 字节' : ' 项'}`),
+              progress.speed ? h('span', null, speedText(progress.speed, progress.unit)) : null,
+              progress.etaMs ? h('span', null, `剩余 ${timeText(progress.etaMs)}`) : null,
+              nonempty(progress.message) ? h('span', null, progress.message) : null) : null),
           !status || stale ? h(Actions, null, h(Button, { variant: 'outline', disabled: busy, onClick: reload }, '重新加载备份状态')) : null),
         status ? h('section', { className: 'db-group', 'aria-labelledby': `${id}-backup` },
           h('div', { className: 'db-copy' }, h('h3', { id: `${id}-backup` }, '备份'),
