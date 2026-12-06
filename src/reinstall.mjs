@@ -135,7 +135,7 @@ export function createReinstallService(options) {
     ['create','stat','open'].every(name => typeof value?.persistence?.[name] === 'function');
   function available() { return hasServices(getServices()); }
 
-  async function restore({roots, source, password, expectedArchiveId, archivePaths, signal}) {
+  async function restore({roots, source, password, expectedArchiveId, archivePaths, signal, onProgress}) {
     const services = getServices();
     if (!hasServices(services)) throw unavailable('当前 DSHM 核心未提供受支持的会话恢复服务。');
     if (typeof expectedArchiveId !== 'string' || !/^[0-9a-f]{64}$/u.test(expectedArchiveId)) throw unavailable('请先验证备份。');
@@ -150,6 +150,10 @@ export function createReinstallService(options) {
     const summary = {restoredSessions:0,existingSessions:0,failedSessions:plan.unsupported,restoredAttachments:0,
       restoredHomeFiles:0,updatedHomeFiles:0,failedHomeFiles:0,keptPlugins:0,keptWorkspaceFiles:0,warnings};
     let movedCwd = 0, attachFailed = 0, nonRoot = 0, started = false;
+    let progressDone = 0;
+    const total = plan.sessions.length + plan.attachments.length + plan.homeData.length + plan.extras.length;
+    const advance = (count, phase) => { progressDone += count; onProgress?.(progressDone, total, phase) };
+    onProgress?.(0, total, '验证');
     try {
       await extractArchive({source,password,target:directory,expectedArchiveId,signal,
         select:[...plan.sessions.map(row => row.path),...plan.attachments,...plan.homeData,...plan.extras]});
@@ -159,6 +163,7 @@ export function createReinstallService(options) {
       if (attachments) {
         started = true;
         await attachments.files();
+        advance(plan.attachments.length, '附件');
       } else if (plan.attachments.length) {
         warnings.push('本次未将附件写入当前附件库；附件仍在原备份包中。');
       }
@@ -199,6 +204,7 @@ export function createReinstallService(options) {
           if (error?.name === 'SessionAlreadyExistsError') summary.existingSessions++;
           else summary.failedSessions++;
         }
+        advance(1, '会话');
       }
       if (plan.homeData.length) {
         started = true;
@@ -211,6 +217,7 @@ export function createReinstallService(options) {
         if (plan.homeData.some(path => /^home\/storages\/(?:schedule|workspace)\.json$/u.test(path))) {
           warnings.push('已写回任务和工作区登记记录；重装后定时任务会按原计划恢复运行，请立即检查并停用不需要的任务。');
         }
+        advance(plan.homeData.length, '配置');
       }
       if (plan.extras.length) {
         // Plugin and workspace source files are kept verbatim as an archive of
@@ -224,6 +231,7 @@ export function createReinstallService(options) {
         summary.keptPlugins = plan.extras.filter(path => path.startsWith('plugins/')).length;
         summary.keptWorkspaceFiles = plan.extras.filter(path => path.startsWith('workspaces/')).length;
         warnings.push('插件原文件与工作区文件已原样留存到恢复目录；未自动安装插件或覆盖工作区。');
+        advance(plan.extras.length, '插件');
       }
       if (attachments) {
         const result = attachments.result();
