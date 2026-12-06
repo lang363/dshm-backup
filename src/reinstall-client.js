@@ -481,30 +481,20 @@ window.__ModuleLoader__.load({
             h(Coverage, { report: backup.report })) : null) : null,
         status ? h('section', { className: 'db-group', 'aria-labelledby': `${id}-restore` },
           h('div', { className: 'db-copy' }, h('h3', { id: `${id}-restore` }, '恢复'),
-            h(Note, null, '直接选择卸载前另存的 .dshmbak，或选用备份目录里已有的包。')),
+            h(Note, null, '选择你自己保存的 .dshmbak 备份包即可，不需要先放进应用目录。')),
           h('label', { className: 'db-label' }, '从本机选择备份包',
             h('input', { type:'file', accept:'.dshmbak,application/octet-stream', disabled:blocked,
               className:'db-input', onChange:importFile })),
           !canRestore ? h('div', { className: 'db-box' },
             h('strong', null, '当前不能恢复到 DSHM'),
             h(Note, null, '本机实际恢复能力尚未就绪。可以验证备份包，但验证通过不表示数据已恢复。')) : null,
-          h(Actions, null, h(Button, { variant: 'outline', disabled: busy, onClick: reload }, '刷新备份包列表')),
-          status.archives.size ? h('form', { className: 'db-form', autoComplete: 'off', onSubmit: inspect },
-            h('label', { className: 'db-label' }, '选择备份包',
-              h('select', { className: 'db-select', required: true, value: file, disabled: blocked,
-                onChange: event => {
-                  takePassword(inspectPassword);
-                  clearPreview();
-                  setFile(event.target.value);
-                  setRestored(null);
-                  if (feedback?.zone === 'restore') setFeedback(null);
-                } }, h('option', { value: '' }, '请选择备份包'),
-              ...Array.from(status.archives.values(), row => h('option', { key: row.name, value: row.name }, row.name)))),
-            selected ? h(Note, null, facts(sizeText(selected.bytes), dateText(selected.modifiedAt))) : null,
-            selected ? h(Password, { inputRef: inspectPassword, label: '备份包口令', disabled: blocked }) : null,
-            canRestore && selected ? h(Note, null, '恢复会在当前 DSHM 写回会话、附件和配置/数据文件（同名文件按备份覆盖）；已有会话不覆盖，插件不自动安装，任务记录会随之恢复。') : null,
-            h(Actions, null, h(Button, { variant: canRestore ? 'primary' : 'outline', type: 'submit', disabled: blocked || !selected }, canRestore ? '恢复' : '仅验证备份包')))
-            : h(Note, null, '目录中还没有可选的备份包。'),
+          selected ? h('form', { className: 'db-form', autoComplete: 'off', onSubmit: inspect },
+            h(Note, null, '已选择：', h(Path, null, file)),
+            h(Note, null, facts(sizeText(selected.bytes), dateText(selected.modifiedAt))),
+            h(Password, { inputRef: inspectPassword, label: '备份包口令', disabled: blocked }),
+            canRestore ? h(Note, null, '恢复会一次写回会话、附件、用户数据、登录数据与插件（同名文件按备份覆盖）；已有会话不覆盖。') : null,
+            h(Actions, null, h(Button, { variant: canRestore ? 'primary' : 'outline', type: 'submit', disabled: blocked }, canRestore ? '恢复' : '仅验证备份包')))
+            : h(Note, null, '请先选择本机备份包（.dshmbak）。'),
           validPreview ? h('div', { className: 'db-box' },
             h('strong', { role: 'status' }, facts('备份验证通过，尚未恢复', formatFiles(validPreview.files))),
             dateText(validPreview.createdAt) ? h(Note, null, `备份时间：${dateText(validPreview.createdAt)}`) : null,
