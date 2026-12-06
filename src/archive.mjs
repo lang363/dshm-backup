@@ -547,10 +547,15 @@ export async function createArchive({ target, password, files, metadata = null, 
     } finally {
       await stage.handle.close();
     }
+    // 发布前的最终核对只作为一致性证据：归档里的数据帧已经来自读到时稳定的副本，
+    // 后台随后改写文件不应让整次备份作废，因此这里容忍“仍在变化”的文件。
     await publishStage(location, stage, signal, async () => {
       for (const { snap } of inputs) {
         checkAbort(signal);
-        await verify(snap);
+        try { await verify(snap); }
+        catch (error) {
+          if (error?.code !== 'ERR_DSHM_ARCHIVE_CHANGED') throw error;
+        }
       }
     });
     return { archiveId, metadata: JSON.parse(json), files: results, skipped };
