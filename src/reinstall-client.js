@@ -59,7 +59,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    async function request(signal, body, csrf, upload = false) {
+    async function request(signal, body, csrf, upload = false, query) {
       const headers = { Accept: 'application/json' };
       if (body) {
         if (!nonempty(csrf)) throw new RequestError('请刷新备份包列表后重试。');
@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
         headers['X-DSHM-Backup-CSRF'] = csrf;
         if (upload) headers['X-DSHM-Backup-Upload'] = '1';
       }
-      const response = await fetch(endpoint, {
+      const response = await fetch(`${endpoint}${query ? '?' + new URLSearchParams(query).toString() : ''}`, {
         signal, headers, credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error',
         ...(body ? { method: 'POST', body: upload ? body : JSON.stringify(body) } : {}),
       });
@@ -84,6 +84,27 @@ window.__ModuleLoader__.load({
         .some(secret => nonempty(secret) && message.includes(secret));
       throw new RequestError(data?.ok === false && nonempty(message) && !reflectsSecret ? message.slice(0, 1000) : fallback,
         response.status, response.ok || response.status >= 500 || data?.ok !== false);
+    }
+
+    // 每 700ms 轮询一次进度接口；操作结束或信号中断后停止。
+    function watchProgress(signal, csrf, onState) {
+      let running = true;
+      const loop = async () => {
+        while (running && !signal.aborted) {
+          try {
+            const data = await request(signal, null, csrf, false, { action: 'progress', csrf });
+            if (!running || signal.aborted) return;
+            onState(data?.ok ? data.progress ?? null : null);
+            if (!data?.ok) running = false;
+          } catch {
+            running = false;
+          }
+          if (running && !signal.aborted) await new Promise(resolve => setTimeout(resolve, 700));
+        }
+        onState(null);
+      };
+      loop();
+      return () => { running = false };
     }
 
     const nonempty = value => typeof value === 'string' && value.length > 0;
@@ -251,6 +272,7 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState(null);
       const [stale, setStale] = useState(false);
       const [pending, setPending] = useState(null);
+      const [progress, setProgress] = useState(null);
       const [feedback, setFeedback] = useState(null);
       const [file, setFile] = useState('');
       const [backup, setBackup] = useState(null);
@@ -330,20 +352,28 @@ window.__ModuleLoader__.load({
         }
         setBackup(null);
         void run('backup', '正在创建加密备份，请不要关闭此页…', async signal => {
-          let data;
+          const progressController = new AbortController();
+          const stopProgress = watchProgress(progressController.signal, status.csrf, state => setProgress(state));
           try {
-            data = await request(signal, { action: 'backup', password, confirmPassword: confirmation }, status.csrf);
-            if (!validName(data.name) || !nonempty(data.directory) || !isCount(data.files) || !Array.isArray(data.report)) {
-              throw new RequestError('服务没有返回可核实的备份结果。', undefined, true);
+            let data;
+            try {
+              data = await request(signal, { action: 'backup', password, confirmPassword: confirmation }, status.csrf);
+              if (!validName(data.name) || !nonempty(data.directory) || !isCount(data.files) || !Array.isArray(data.report)) {
+                throw new RequestError('服务没有返回可核实的备份结果。', undefined, true);
+              }
+            } catch (error) {
+              if (error instanceof RequestError && !error.uncertain) throw error;
+              throw new RequestError('无法确认是否已写出备份包，请先刷新列表或查看备份目录。', error?.status, true);
             }
-          } catch (error) {
-            if (error instanceof RequestError && !error.uncertain) throw error;
-            throw new RequestError('无法确认是否已写出备份包，请先刷新列表或查看备份目录。', error?.status, true);
-          }
-          if (signal.aborted) return;
-          setBackup({ name: data.name, directory: data.directory, files: data.files, report: data.report });
-          if (data.directory === status.directory) {
-            setStatus(previous => ({ ...previous, archives: new Map([[data.name, { name: data.name }], ...previous.archives]) }));
+            if (signal.aborted) return;
+            setBackup({ name: data.name, directory: data.directory, files: data.files, report: data.report });
+            if (data.directory === status.directory) {
+              setStatus(previous => ({ ...previous, archives: new Map([[data.name, { name: data.name }], ...previous.archives]) }));
+            }
+          } finally {
+            progressController.abort();
+            stopProgress();
+            setProgress(null);
           }
         });
       }
@@ -387,9 +417,17 @@ window.__ModuleLoader__.load({
             return;
           }
           try {
-            const result = await request(signal, {action:'reinstall',file,password,preview:data.preview,confirm:true}, status.csrf);
-            const summary = parseSummary(result.summary);
-            if (!signal.aborted) setRestored({file,summary});
+            const progressController = new AbortController();
+            const stopProgress = watchProgress(progressController.signal, status.csrf, state => setProgress(state));
+            try {
+              const result = await request(signal, {action:'reinstall',file,password,preview:data.preview,confirm:true}, status.csrf);
+              const summary = parseSummary(result.summary);
+              if (!signal.aborted) setRestored({file,summary});
+            } finally {
+              progressController.abort();
+              stopProgress();
+              setProgress(null);
+            }
           } catch (error) {
             if (error instanceof RequestError && !error.uncertain) throw error;
             throw new RequestError('无法确认恢复结果。请先检查会话列表，再决定是否重试。',error?.status,true);
@@ -414,6 +452,12 @@ window.__ModuleLoader__.load({
             h(Note, null, '卸载前创建加密备份：备份 DSHM 数据目录内的会话、附件、配置与数据文件，以及可定位的插件与工作区文件。重装后恢复会尽量还原到备份时的状态。')),
           status ? h(Note, null, '备份包目录：', h(Path, null, status.directory)) : null,
           showFeedback('status'),
+          pending && h('div', { className: 'db-box', role: 'status' },
+            h('div', { className: 'db-copy' },
+              h('strong', null, progress ? progress.message : pending.text),
+              progress && h('span', null, ` · ${number.format(progress.percent)}%`),
+              progress && nonempty(progress.phase) && h('span', null, ` · ${progress.phase}`),
+              progress && h('progress', { value: progress.percent, max: 100 }))),
           !status || stale ? h(Actions, null, h(Button, { variant: 'outline', disabled: busy, onClick: reload }, '重新加载备份状态')) : null),
         status ? h('section', { className: 'db-group', 'aria-labelledby': `${id}-backup` },
           h('div', { className: 'db-copy' }, h('h3', { id: `${id}-backup` }, '备份'),

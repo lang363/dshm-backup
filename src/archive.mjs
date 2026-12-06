@@ -439,7 +439,7 @@ async function publishStage(location, item, signal, beforeCommit) {
 }
 
 /** Write a private encrypted archive to a new absolute target path. */
-export async function createArchive({ target, password, files, metadata = null, signal }) {
+export async function createArchive({ target, password, files, metadata = null, signal, onProgress }) {
   checkAbort(signal);
   if (!Array.isArray(files) || files.length > MAX_FILES) throw new TypeError('Invalid archive file list');
   const entries = Array.from(files, ({ source, path, limit }) => ({ source, path, limit }));
@@ -500,6 +500,9 @@ export async function createArchive({ target, password, files, metadata = null, 
         });
         await writer.frame(HASH, digest);
         results.push({ path, size, sha256: digest.toString('hex') });
+        if (typeof onProgress === 'function') {
+          try { onProgress(results.length, inputs.length) } catch { /* 进度回调不得中断备份 */ }
+        }
       }
       archiveId = await writer.finish();
       await stage.handle.sync();
