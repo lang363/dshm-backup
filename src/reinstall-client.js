@@ -21,53 +21,84 @@ window.__ModuleLoader__.load({
       ['missing', ['未发现', 'quiet']], ['excluded', ['不包含', 'neutral']], ['skipped', ['已跳过', 'warning']],
     ]);
     const css = `
-      .dshmReinstall{--db-gap:12px;--db-radius:12px;min-width:0;max-width:720px;color:var(--dsw-alias-label-primary);
-        font-size:13px;line-height:1.5;overflow-wrap:anywhere}
-      .dshmReinstall :is(h2,h3,p,ul,dl,dd){margin:0}
-      .dshmReinstall h2{font-size:16px;line-height:1.35;font-weight:600}
-      .dshmReinstall h3{font-size:15px;line-height:1.35;font-weight:600}
-      .dshmReinstall .db-card{display:grid;gap:var(--db-gap);padding:16px;border:.5px solid var(--dsw-alias-border-l2);
-        border-radius:var(--db-radius);background:var(--dsw-alias-bg-layer-1);margin-block-end:var(--db-gap)}
-      .dshmReinstall .db-section{display:grid;gap:12px;padding:16px;border-radius:var(--db-radius);
-        background:var(--dsw-alias-bg-layer-2)}
+      .dshmReinstall{--db-r:14px;--db-pad:20px;--db-gap:14px;--db-hair:var(--dsw-alias-border-l2);
+        min-width:0;max-width:640px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.6;
+        -webkit-font-smoothing:antialiased;overflow-wrap:anywhere}
+      .dshmReinstall :is(h2,h3,p,ul,dl,dt,dd){margin:0}
+      .dshmReinstall h2{font-size:17px;line-height:1.3;font-weight:600;letter-spacing:-.01em}
+      .dshmReinstall h3{font-size:14px;line-height:1.3;font-weight:600;letter-spacing:.01em}
+      .dshmReinstall .db-group{display:grid;gap:var(--db-gap);padding:var(--db-pad);
+        border:.5px solid var(--db-hair);border-radius:var(--db-r);background:var(--dsw-alias-bg-layer-1);
+        box-shadow:0 1px 2px rgb(0 0 0 / .04);margin-block-end:var(--db-gap)}
+      .dshmReinstall .db-group:last-child{margin-block-end:0}
+      .dshmReinstall .db-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
       .dshmReinstall .db-copy{display:grid;gap:4px;min-width:0}
-      .dshmReinstall .db-note{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5}
-      .dshmReinstall .db-path{color:var(--dsw-alias-label-primary);user-select:text;font-size:12px}
+      .dshmReinstall .db-note{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.55}
+      .dshmReinstall .db-path{color:var(--dsw-alias-label-primary);font-size:12px;
+        font-family:ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;border-radius:6px;
+        background:var(--dsw-alias-bg-layer-2);user-select:text}
+      .dshmReinstall .db-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;
+        font-size:11px;font-weight:500;letter-spacing:.02em;background:var(--dsw-alias-bg-layer-2);
+        color:var(--dsw-alias-label-secondary);white-space:nowrap}
+      .dshmReinstall .db-chip[data-tone="ok"]{color:var(--dsw-alias-state-success-primary)}
+      .dshmReinstall .db-chip[data-tone="warn"]{color:var(--dsw-alias-state-warning-primary)}
+      .dshmReinstall .db-rule{height:.5px;background:var(--db-hair);margin-block:2px}
       .dshmReinstall .db-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-      .dshmReinstall .db-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-      .dshmReinstall .db-actions button{min-height:34px;padding:0 14px;border-radius:8px}
-      .dshmReinstall .db-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:12px}
-      .dshmReinstall .db-input,.dshmReinstall .db-select{box-sizing:border-box;width:100%;min-width:0;min-height:36px;
-        padding:6px 10px;font:inherit;border-radius:8px;border:.5px solid var(--dsw-alias-border-l4);
-        background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
-      .dshmReinstall .db-label{display:grid;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}
-      .dshmReinstall :is(.db-input,.db-select,summary):focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
-      .dshmReinstall .db-progress{display:grid;gap:8px;padding:14px 16px;border-radius:var(--db-radius);
+      .dshmReinstall .db-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+      .dshmReinstall .db-actions button{min-height:36px;padding:0 16px;border-radius:9px;font-weight:500}
+      .dshmReinstall .db-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:12px}
+      .dshmReinstall .db-label{display:grid;gap:6px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+      .dshmReinstall .db-input,.dshmReinstall .db-select{box-sizing:border-box;width:100%;min-width:0;min-height:38px;
+        padding:7px 12px;font:inherit;font-size:13px;border-radius:9px;border:.5px solid var(--dsw-alias-border-l4);
+        background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);transition:border-color .15s,box-shadow .15s}
+      .dshmReinstall .db-input:focus,.dshmReinstall .db-select:focus{border-color:var(--dsw-alias-state-business-primary);
+        box-shadow:0 0 0 3px rgb(59 130 246 / .12);outline:none}
+      .dshmReinstall .db-input:disabled,.dshmReinstall .db-select:disabled{opacity:.55}
+      .dshmReinstall .db-progress{display:grid;gap:10px;padding:16px;border-radius:var(--db-r);
         background:var(--dsw-alias-bg-layer-2)}
       .dshmReinstall .db-progress-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-      .dshmReinstall .db-progress-phase{font-weight:600;font-size:13px}
-      .dshmReinstall .db-progress-pct{font-variant-numeric:tabular-nums;font-weight:600;color:var(--dsw-alias-state-business-primary)}
-      .dshmReinstall .db-track{position:relative;height:6px;border-radius:999px;overflow:hidden;background:var(--dsw-alias-border-l2)}
+      .dshmReinstall .db-progress-phase{font-size:12px;font-weight:600;letter-spacing:.04em;
+        text-transform:uppercase;color:var(--dsw-alias-label-secondary)}
+      .dshmReinstall .db-progress-pct{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;
+        letter-spacing:-.01em;color:var(--dsw-alias-state-business-primary)}
+      .dshmReinstall .db-track{position:relative;height:8px;border-radius:999px;overflow:hidden;
+        background:var(--dsw-alias-border-l2)}
       .dshmReinstall .db-track>i{position:absolute;inset-block:0;inset-inline-start:0;border-radius:999px;
-        background:var(--dsw-alias-state-business-primary);transition:width .2s ease}
-      .dshmReinstall .db-progress-foot{display:flex;gap:8px;flex-wrap:wrap;color:var(--dsw-alias-label-secondary);font-size:12px;
-        font-variant-numeric:tabular-nums}
-      .dshmReinstall .db-result{display:grid;gap:12px;padding:16px;border-radius:var(--db-radius);background:var(--dsw-alias-bg-layer-2)}
-      .dshmReinstall .db-result-head{display:flex;align-items:center;gap:8px;font-weight:600}
-      .dshmReinstall .db-dot{width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-state-success-primary);flex:none}
-      .dshmReinstall .db-dot.warn{background:var(--dsw-alias-state-warning-primary)}
-      .dshmReinstall .db-dot.fail{background:var(--dsw-alias-state-error-primary)}
-      .dshmReinstall .db-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:10px 16px}
-      .dshmReinstall .db-counts div{display:grid;gap:2px}
-      .dshmReinstall .db-counts dt{font-size:12px;color:var(--dsw-alias-label-secondary)}
-      .dshmReinstall .db-counts dd{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
-      .dshmReinstall .db-report{display:grid;gap:6px;list-style:none;padding:0;font-size:12px}
-      .dshmReinstall .db-report li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
-      .dshmReinstall summary{cursor:pointer;color:var(--dsw-alias-label-secondary);font-size:12px;width:fit-content;max-width:100%}
-      .dshmReinstall details[open]>summary{margin-block-end:8px}
-      .dshmReinstall .db-error{color:var(--dsw-alias-state-error-primary)}
-      @media(pointer:coarse){.dshmReinstall :is(.db-select,.db-input){font-size:16px}
-        .dshmReinstall .db-actions button,.dshmReinstall .db-select{min-height:42px}}
+        background:linear-gradient(90deg,var(--dsw-alias-state-business-primary),color-mix(in oklab,
+          var(--dsw-alias-state-business-primary) 70%,white));transition:width .25s ease}
+      .dshmReinstall .db-progress-foot{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;
+        color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+      .dshmReinstall .db-result{display:grid;gap:14px;padding:var(--db-pad);border-radius:var(--db-r);
+        background:var(--dsw-alias-bg-layer-2);border:.5px solid var(--db-hair)}
+      .dshmReinstall .db-result-head{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:600}
+      .dshmReinstall .db-dot{width:9px;height:9px;border-radius:50%;flex:none;
+        background:var(--dsw-alias-state-success-primary);box-shadow:0 0 0 3px rgb(34 197 94 / .16)}
+      .dshmReinstall .db-dot.warn{background:var(--dsw-alias-state-warning-primary);box-shadow:0 0 0 3px rgb(234 179 8 / .16)}
+      .dshmReinstall .db-dot.fail{background:var(--dsw-alias-state-error-primary);box-shadow:0 0 0 3px rgb(239 68 68 / .16)}
+      .dshmReinstall .db-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));
+        gap:1px;background:var(--db-hair);border-radius:10px;overflow:hidden}
+      .dshmReinstall .db-counts div{display:grid;gap:3px;padding:11px 14px;background:var(--dsw-alias-bg-layer-1)}
+      .dshmReinstall .db-counts dt{font-size:11px;letter-spacing:.02em;color:var(--dsw-alias-label-secondary)}
+      .dshmReinstall .db-counts dd{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+      .dshmReinstall .db-report{display:grid;gap:7px;list-style:none;padding:0;font-size:12px}
+      .dshmReinstall .db-report li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;
+        padding-block-start:7px;border-block-start:.5px solid var(--db-hair)}
+      .dshmReinstall .db-report li:first-child{border-block-start:0;padding-block-start:0}
+      .dshmReinstall summary{cursor:pointer;width:fit-content;max-width:100%;font-size:12px;font-weight:500;
+        color:var(--dsw-alias-label-secondary);list-style:none}
+      .dshmReinstall summary::-webkit-details-marker{display:none}
+      .dshmReinstall summary::after{content:" ›";font-weight:600}
+      .dshmReinstall details[open]>summary::after{content:" ⌄"}
+      .dshmReinstall details[open]>summary{margin-block-end:10px}
+      .dshmReinstall .db-error{color:var(--dsw-alias-state-error-primary);font-size:12px}
+      .dshmReinstall .db-empty{display:grid;place-items:center;gap:6px;padding:22px;border-radius:var(--db-r);
+        border:.5px dashed var(--dsw-alias-border-l4);color:var(--dsw-alias-label-secondary);font-size:12px;text-align:center}
+      .dshmReinstall .db-progress.is-modal{position:fixed;inset-block-start:50%;inset-inline-start:50%;
+        transform:translate(-50%,-50%);width:min(92vw,420px);z-index:2147483000;
+        background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l2);
+        box-shadow:0 0 0 100vmax rgb(0 0 0 / .42),0 24px 60px rgb(0 0 0 / .28)}
+      @media(pointer:coarse){.dshmReinstall :is(.db-select,.db-input){font-size:16px;min-height:44px}
+        .dshmReinstall .db-actions button{min-height:44px;padding:0 18px}}
     `;
 
     class RequestError extends Error {
@@ -243,44 +274,6 @@ window.__ModuleLoader__.load({
         summary.warnings.length ? h('ul', { className: 'db-report', 'aria-label': '恢复提示' },
           ...summary.warnings.slice(0, 100).map((warning, index) => h('li', { key: index }, warning)),
           summary.warnings.length > 100 ? h('li', { key: 'more' }, '仅显示前 100 条提示。') : null) : null);
-    }
-
-    function InstallPlugins() {
-      const [list, setList] = useState(null);
-      const [message, setMessage] = useState(null);
-      const [busy, setBusy] = useState('');
-      useEffect(() => {
-        let alive = true;
-        fetch('/dshm-backup/plugins', { credentials: 'same-origin', cache: 'no-store' })
-          .then(response => response.json())
-          .then(data => { if (alive && data?.ok && Array.isArray(data.plugins)) setList(data.plugins); })
-          .catch(() => {});
-        return () => { alive = false; };
-      }, []);
-      async function install(spec) {
-        setBusy(spec);
-        setMessage(null);
-        try {
-          const response = await fetch('/dshm-backup/plugins', { method: 'POST', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ spec }) });
-          const data = await response.json().catch(() => null);
-          setMessage(data?.ok ? '安装完成，请重启 DSHM 后生效。' : (nonempty(data?.message) ? data.message : '安装未完成。'));
-        } catch {
-          setMessage('无法连接本机安装服务，请重试。');
-        } finally {
-          setBusy('');
-        }
-      }
-      if (!list || !list.length) return null;
-      return h('section', { className: 'db-group', 'aria-label': '安装备份中的插件' },
-        h('div', { className: 'db-copy' }, h('h3', null, '安装备份中的插件'),
-          h(Note, null, '仅能安装可从 npm 或 GitHub 解析的插件，依赖由 DSHM 安装器处理，完成后需重启。纯本地插件无法安装，只能导出文件，不保证运行。')),
-        h('ul', { className: 'db-report' }, ...list.map(pkg => h('li', { key: pkg.name },
-          h('span', null, `${pkg.name} ${pkg.version}`),
-          pkg.installable
-            ? h(Button, { variant: 'outline', disabled: Boolean(busy), onClick: () => install(pkg.spec) }, busy === pkg.spec ? '正在安装…' : '安装')
-            : h(Tag, { tone: 'quiet' }, '仅导出文件，不保证运行')))),
-        message ? notice(message) : null);
     }
 
     function Password({ inputRef, label, creating, disabled, description }) {
@@ -484,11 +477,13 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'dshmReinstall' },
         h('div', { className: 'db-group' },
-          h('div', { className: 'db-copy' }, h('h2', null, '备份与恢复'),
-            h(Note, null, '卸载前创建加密备份：备份 DSHM 数据目录内的会话、附件、配置与数据文件，以及可定位的插件与工作区文件。重装后恢复会尽量还原到备份时的状态。')),
+          h('div', { className: 'db-head' },
+            h('div', { className: 'db-copy' }, h('h2', null, '备份与恢复'),
+              h(Note, null, '为卸载重装准备：备份会话、附件、配置与插件，恢复时一次写回。')),
+            h('span', { className: 'db-chip' }, '端到端加密')),
           status ? h(Note, null, '备份包目录：', h(Path, null, status.directory)) : null,
           showFeedback('status'),
-          pending && h('div', { className: 'db-progress', role: 'status' },
+          pending && h('div', { className: 'db-progress is-modal', role: 'status', 'aria-live': 'polite' },
             h('div', { className: 'db-progress-head' },
               h('span', { className: 'db-progress-phase' }, (progress && nonempty(progress.phase) ? progress.phase : '') || pending.text),
               h('span', { className: 'db-progress-pct' }, `${number.format(progress ? progress.percent : 0)}%`)),
@@ -535,14 +530,14 @@ window.__ModuleLoader__.load({
             h(Password, { inputRef: inspectPassword, label: '备份包口令', disabled: blocked }),
             canRestore ? h(Note, null, '恢复会一次写回会话、附件、用户数据、登录数据与插件（同名文件按备份覆盖）；已有会话不覆盖。') : null,
             h(Actions, null, h(Button, { variant: canRestore ? 'primary' : 'outline', type: 'submit', disabled: blocked }, canRestore ? '恢复' : '仅验证备份包')))
-            : h(Note, null, '请先选择本机备份包（.dshmbak）。'),
+            : h('div', { className: 'db-empty' }, h('span', null, '选择 .dshmbak 备份包'),
+              h('span', null, '文件只在本机解密，不会上传')),
           validPreview ? h('div', { className: 'db-box' },
             h('strong', { role: 'status' }, facts('备份验证通过，尚未恢复', formatFiles(validPreview.files))),
             dateText(validPreview.createdAt) ? h(Note, null, `备份时间：${dateText(validPreview.createdAt)}`) : null,
             h(Coverage, { report: validPreview.report })) : null,
           showFeedback('restore'),
-          restored ? h(RestoreResult, { result: restored }) : null) : null,
-        h(InstallPlugins));
+          restored ? h(RestoreResult, { result: restored }) : null) : null);
     }
 
     function apply(ctx) {

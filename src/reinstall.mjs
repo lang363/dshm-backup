@@ -173,6 +173,19 @@ async function recreateDirectory(path, roots) {
   if (typeof path !== 'string' || !isAbsolute(path)) return undefined;
   const bases = [roots?.home, roots?.download].filter(value => typeof value === 'string' && isAbsolute(value));
   const inside = bases.some(base => path === base || path.startsWith(base.endsWith('/') ? base : base + '/'));
+  if (!inside) {
+    // 原路径不在可写范围（跨设备/其他沙箱）：在下载目录下用同名文件夹重建一个可用工作区。
+    const base = roots?.download ?? roots?.home;
+    if (!base) return undefined;
+    const fallbackPath = join(base, 'restored-workspaces', basename(path));
+    try {
+      await mkdir(fallbackPath, {recursive: true, mode: 0o700});
+      const resolvedFallback = await realpath(fallbackPath);
+      return (await lstat(resolvedFallback)).isDirectory() ? resolvedFallback : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   if (!inside) return undefined;
   try {
     await mkdir(path, {recursive: true, mode: 0o700});
@@ -238,7 +251,7 @@ async function equalStored(persistence, artifact, header, signal) {
 }
 
 /** Write non-session DSH home data back to its original relative location. */
-async function restoreHomeData({roots, directory, paths, signal}) {
+async function restoreHomeData({roots, directory, paths, signal, onStep}) {
   let restored = 0, updated = 0, failed = 0;
   for (const path of paths) {
     signal?.throwIfAborted();
@@ -263,6 +276,7 @@ async function restoreHomeData({roots, directory, paths, signal}) {
       signal?.throwIfAborted();
       await rename(temporary, destination);
       if (existed) updated++; else restored++;
+      onStep?.();
     } catch {
       signal?.throwIfAborted();
       failed++;
@@ -361,7 +375,8 @@ export function createReinstallService(options) {
       }
       if (plan.homeData.length) {
         started = true;
-        const data = await restoreHomeData({roots,directory,paths:plan.homeData,signal});
+        const data = await restoreHomeData({roots,directory,paths:plan.homeData,signal,
+          onStep: () => advance(1, '配置')});
         summary.restoredHomeFiles = data.restored;
         summary.updatedHomeFiles = data.updated;
         summary.failedHomeFiles = data.failed;
@@ -370,7 +385,7 @@ export function createReinstallService(options) {
         if (plan.homeData.some(path => /^home\/storages\/(?:schedule|workspace)\.json$/u.test(path))) {
           warnings.push('已写回任务和工作区登记记录；重装后定时任务会按原计划恢复运行，请立即检查并停用不需要的任务。');
         }
-        advance(plan.homeData.length, '配置');
+        // 进度按文件逐个推进（在上面的 onStep 里）
       }
       if (plan.extras.length) {
         // 工作区文件与已审查配置按旧方式原样留存到恢复目录，不覆盖工作区；插件原文件不再“保留”，
