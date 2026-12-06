@@ -194,7 +194,7 @@ async function walk(root, dir, parts, archiveRoot, state, files, stats, signal) 
 }
 
 /** Collect current package files, not installation commands, configuration, or dependency caches. */
-export async function collectPlugins({ home, pluginRoots = [], signal }) {
+export async function collectPlugins({ home, pluginRoots = [], coreRoots = [], signal }) {
   const files = []
   const packages = []
   const stats = { unavailableRoots: 0, profileMissing: false, skippedManifests: 0, skippedEntries: 0, unreadableEntries: 0, credentialFiles: 0 }
@@ -213,14 +213,52 @@ export async function collectPlugins({ home, pluginRoots = [], signal }) {
     }
   }
 
+  // 核心安装目录下的包属于 DSHM 内置插件，只备份用户安装或本地改过的插件。
+  // coreRoots 缺省为空时与以往行为完全一致。
+  const cores = new Set()
+  for (const candidate of coreRoots) {
+    signal?.throwIfAborted()
+    try {
+      if (typeof candidate !== 'string' || !isAbsolute(candidate)) throw new Error('core root is not absolute')
+      const root = await realpath(candidate)
+      if (!(await lstat(root)).isDirectory()) throw new Error('core root is not a directory')
+      cores.add(root)
+    } catch {
+      // 不可用的核心安装目录不影响用户插件的备份
+    }
+  }
+  const coreNames = new Set()
+  for (const core of cores) {
+    signal?.throwIfAborted()
+    try {
+      const manifest = await readManifest(join(core, '..'))
+      for (const field of dependencyFields(manifest)) {
+        for (const name of objectKeys(field)) {
+          if (validPackageName(name)) coreNames.add(name)
+        }
+      }
+    } catch {
+      // 核心清单不可读时，仅按目录位置判定内置包
+    }
+  }
+  const isBuiltIn = (root, manifest) => {
+    if ([...cores].some(core => inside(core, root))) return true
+    return coreNames.has(manifest.name)
+  }
+
   const copies = new Map()
   let bytes = 0
+  let builtinExcluded = 0
   for (const root of [...roots].sort(sortText)) {
     signal?.throwIfAborted()
     let manifest
     try { manifest = await readManifest(root) } catch { stats.unavailableRoots++; continue }
     if (!validPackageName(manifest.name) || hasSensitiveManifestData(manifest)) {
       stats.skippedManifests++
+      continue
+    }
+    if (isBuiltIn(root, manifest)) {
+      builtinExcluded++
       continue
     }
     const name = manifest.name
@@ -247,7 +285,8 @@ export async function collectPlugins({ home, pluginRoots = [], signal }) {
   const report = []
   const add = (status, reason, details = {}) => report.push({ category: 'plugins', status, reason, ...details })
   if (packages.length) add('included', `已收集 ${packages.length} 份包的实际文件（保留本地修改）。`, { count: files.length, bytes })
-  else add('skipped', '未找到可安全归档的插件包。')
+  if (builtinExcluded) add('excluded', `已跳过 ${builtinExcluded} 个 DSHM 内置插件，只备份用户插件`, { count: builtinExcluded })
+  else if (!packages.length) add('skipped', '未找到可安全归档的插件包。')
   if (stats.profileMissing) add('skipped', '无法安全读取标准 ondevice profile 的依赖元数据；仅使用可信显式包根。')
   if (stats.unavailableRoots) add('skipped', '有包根不存在、不可读、无有效清单或链接到 profile 之外。', { count: stats.unavailableRoots })
   if (stats.skippedManifests) add('skipped', '有包因清单身份不安全、疑含凭据或签名来源、或清单未能归档而整包排除。', { count: stats.skippedManifests })
