@@ -88,6 +88,7 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = useState(null);
       const [result, setResult] = useState(null);
       const [file, setFile] = useState('');
+      const [job, setJob] = useState(null);
 
       useEffect(() => {
         const controller = new AbortController();
@@ -108,6 +109,7 @@ window.__ModuleLoader__.load({
             await new Promise(resolve => setTimeout(resolve, 300));
             const state = await progressOf(undefined, token);
             if (state?.progress) setProgress(state.progress);
+            setJob(state);
             if (state?.done) { setResult(state.result ?? { ok: false, message: '未完成。' }); break; }
           }
         } catch (error) {
@@ -193,7 +195,9 @@ window.__ModuleLoader__.load({
             h('span', { className: 'pct' }, `${number.format(pct)}%`)),
           h('div', { className: 'track' }, h('i', { style: { width: `${Math.max(2, Math.min(100, pct))}%` } })),
           h('div', { className: 'foot' },
-            progress && progress.total ? h('span', null, `${number.format(progress.done)} / ${number.format(progress.total)}`) : h('span', null, '处理中…'),
+            job && job.hasJob === false ? h('span', null, '任务未登记')
+              : progress && progress.total ? h('span', null, `${number.format(progress.done)} / ${number.format(progress.total)}`)
+                : h('span', null, `进行中 ${Math.max(0, Math.round((progress?.elapsedMs ?? 0) / 1000))} 秒`),
             h('span', null, '请勿关闭此页'))) : null);
     }
 
