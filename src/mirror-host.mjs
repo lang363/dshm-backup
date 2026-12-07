@@ -43,6 +43,8 @@ export function apply(ctx, config = {}) {
 
   function start(zone, csrf, peer, operation) {
     const task = createProgress();
+    // 任务一开始就进入计时状态：解包阶段没有总量，至少让界面看到“已经过了多久”。
+    task.begin(0, { phase: '准备', unit: 'files' });
     const job = { task, done: false, result: null };
     jobs.set(csrf, job);
     // 后台执行，立即返回；进度与结果都通过 GET 查询，避免长请求占住连接。
@@ -124,6 +126,7 @@ export function apply(ctx, config = {}) {
           onProgress: (done, total, phase) => {
             const state = task.state();
             if (total > 0 && total !== state.total) task.begin(total, { phase: phase ?? '写入', unit: 'files' });
+            else if (phase && phase !== state.phase) task.begin(state.total, { phase, unit: 'files' });
             task.set(done);
           },
         })));
@@ -136,6 +139,7 @@ export function apply(ctx, config = {}) {
           onProgress: (done, total, phase) => {
             const state = task.state();
             if (total > 0 && total !== state.total) task.begin(total, { phase: phase ?? '写回', unit: 'files' });
+            else if (phase && phase !== state.phase) task.begin(state.total, { phase, unit: 'files' });
             task.set(done);
           },
         })));
