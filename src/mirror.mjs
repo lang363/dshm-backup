@@ -110,8 +110,9 @@ export function mirrorEngine({ resolveHome, resolveOutputRoots, ensureChildDir: 
           const destination = join(root, rel);
           if (rel === 'backup' || rel.startsWith(`backup${sep}`)) { skipped++; continue; }
           await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-          await copyFile(source2, destination, constants.COPYFILE_FICLONE ?? 0);
+          await copyFile(source2, destination);
           copied++;
+          try { onProgress?.(copied, total, '写回'); } catch { /* 进度不得中断恢复 */ }
         }
       }
       try {
