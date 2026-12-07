@@ -182,7 +182,7 @@ window.__ModuleLoader__.load({
 
         h('div', { className: 'card' },
           h('h3', null, '从备份恢复'),
-          h('p', { className: 'note' }, '选择你保存的 .dshmbak，恢复会覆盖当前数据目录，完成后必须重启 DSHM。'),
+          h('p', { className: 'note' }, '选择你保存的 .dshmbak。恢复分两段：解包（显示秒数）与写回（显示百分比）；完成后必须重启 DSHM。'),
           h('label', { className: 'field' }, '备份包',
             h('input', { type: 'file', accept: '.dshmbak', className: 'input', disabled: Boolean(pending), onChange: pick })),
           file ? h('label', { className: 'field' }, '口令',
@@ -209,7 +209,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'foot' },
             job && job.hasJob === false ? h('span', null, '任务未登记')
               : progress && progress.total ? h('span', null, `${number.format(progress.done)} / ${number.format(progress.total)}`)
-                : h('span', null, `${progress?.phase ? progress.phase + '中' : '进行中'} ${Math.max(0, Math.round((progress?.elapsedMs ?? 0) / 1000))} 秒`),
+                : h('span', null, progress?.phase === '解包'
+                  ? `解包中 ${Math.max(0, Math.round((progress?.elapsedMs ?? 0) / 1000))} 秒（此阶段无百分比）`
+                  : `进行中 ${Math.max(0, Math.round((progress?.elapsedMs ?? 0) / 1000))} 秒`),
             h('span', null, '请勿关闭此页'))) : null);
     }
 
