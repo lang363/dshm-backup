@@ -68,15 +68,23 @@ window.__ModuleLoader__.load({
       return data ?? null;
     }
 
-    async function upload(signal, file, token) {
-      const response = await fetch(endpoint, {
-        method: 'POST', signal, credentials: 'same-origin', cache: 'no-store',
-        headers: { 'Content-Type': 'application/octet-stream', 'X-DSHM-Mirror-CSRF': token, 'X-DSHM-Mirror-Upload': '1',
-          'Content-Length': String(file.size) },
-        body: file,
+    function upload(file, token, onProgress) {
+      return new Promise(resolve => {
+        const request = new XMLHttpRequest();
+        request.open('POST', endpoint, true);
+        request.setRequestHeader('Content-Type', 'application/octet-stream');
+        request.setRequestHeader('X-DSHM-Mirror-CSRF', token);
+        request.setRequestHeader('X-DSHM-Mirror-Upload', '1');
+        request.upload.onprogress = event => {
+          if (event.lengthComputable) onProgress?.(event.loaded, event.total);
+        };
+        request.onload = () => {
+          try { resolve(JSON.parse(request.responseText)); }
+          catch { resolve({ ok: false, message: '上传失败。' }); }
+        };
+        request.onerror = () => resolve({ ok: false, message: '上传失败。' });
+        request.send(file);
       });
-      const data = await response.json().catch(() => null);
-      return data ?? { ok: false, message: '上传失败。' };
     }
 
     function MirrorSettings() {
@@ -136,9 +144,11 @@ window.__ModuleLoader__.load({
         input.value = '';
         if (!picked) return;
         if (!/\.dshmbak$/iu.test(picked.name)) { setMessage({ tone: 'err', text: '请选择 .dshmbak 备份包。' }); return; }
-        setPending('upload'); setMessage(null);
+        setPending('upload'); setMessage(null); setProgress(null);
         try {
-          const data = await upload(undefined, picked, token);
+          const data = await upload(picked, token, (done, total) => {
+            setProgress({ phase: '接收', done, total, percent: total > 0 ? Math.round((done / total) * 1000) / 10 : 0 });
+          });
           if (data?.ok) { setFile(data.name); setMessage({ tone: 'ok', text: `已选择：${picked.name}` }); }
           else setMessage({ tone: 'err', text: data?.message ?? '上传失败。' });
         } catch { setMessage({ tone: 'err', text: '上传失败，请重试。' }); }
@@ -199,7 +209,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'foot' },
             job && job.hasJob === false ? h('span', null, '任务未登记')
               : progress && progress.total ? h('span', null, `${number.format(progress.done)} / ${number.format(progress.total)}`)
-                : h('span', null, `进行中 ${Math.max(0, Math.round((progress?.elapsedMs ?? 0) / 1000))} 秒`),
+                : h('span', null, `${progress?.phase ? progress.phase + '中' : '进行中'} ${Math.max(0, Math.round((progress?.elapsedMs ?? 0) / 1000))} 秒`),
             h('span', null, '请勿关闭此页'))) : null);
     }
 

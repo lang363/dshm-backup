@@ -81,6 +81,7 @@ export function mirrorEngine({ resolveHome, resolveOutputRoots, ensureChildDir: 
       const parent = await ensure(roots.home, join(roots.home, 'backup', 'mirror'));
       const scratch = await mkdtemp(join(parent, '.restore-'));
       const directory = join(scratch, 'unpacked');
+      try { onProgress?.(0, 0, '解包'); } catch { /* 忽略 */ }
       await restoreArchive({ source, password, target: directory, expectedArchiveId, signal });
       const root = roots.home;
       let copied = 0, skipped = 0, total = 0;
