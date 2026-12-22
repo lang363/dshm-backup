@@ -1,6 +1,6 @@
 {
   "name": "dshm-backup",
-  "version": "1.0.11",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Encrypted mirror backup of the DSH data directory with full restore",
@@ -13,10 +13,10 @@
   "bin": { "dshm-backup": "./src/cli.mjs" },
   "files": ["src", "cordis.patch.yml", "README.md"],
   "scripts": { "test": "node --test tests/*.test.mjs" },
-  "engines": { "node": ">=22", "dsh": "0.2.3-alpha.3" },
+  "engines": { "node": ">=22", "dsh": "^0.3.0-rc.4" },
   "peerDependencies": {
-    "@deepseek-ai/dsh-session-format-catalog": "0.2.3-alpha.3",
-    "@deepseek-ai/dsh-attachment-local": "0.2.3-alpha.3"
+    "@deepseek-ai/dsh-session-format-catalog": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-attachment-local": "0.3.0-rc.4"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-session-format-catalog": { "optional": true },
